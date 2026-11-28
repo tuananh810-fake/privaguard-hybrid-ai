@@ -23,7 +23,7 @@ function tokenStyle(token: string): string {
     return 'bg-[#E1F2F0] text-[#0F685B] dark:bg-[#19322E] dark:text-[#6EE7B7]';
   if (token.startsWith('[ORG_') || token.startsWith('[ADDRESS_') || token.startsWith('[LOCATION_'))
     return 'bg-[#E8ECF5] text-[#2F4578] dark:bg-[#1F293D] dark:text-[#93C5FD]';
-  return 'bg-[#DDEDEA] text-[#0F7B6C] dark:bg-[#1A332D] dark:text-[#6EE7B7]';
+  return 'bg-[#DDEDEA] text-[#0B5D51] dark:bg-[#1A332D] dark:text-[#6EE7B7]';
 }
 
 function sourceLabel(source: VaultEntry['source']): string {

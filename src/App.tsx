@@ -1146,13 +1146,16 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowRulesDrawer(true)}
-              aria-label={`Rules — ${redaction.vault.length} hidden in local vault`}
+              aria-label={`Rules (${redaction.vault.length} hidden in local vault)`}
               className="inline-flex min-h-[30px] items-center gap-1 rounded-md px-1.5 py-1 text-[12.5px] font-medium text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)] sm:gap-1.5 sm:px-2"
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">Rules</span>
               {redaction.vault.length > 0 && (
-                <span className="rounded bg-[var(--n-accent-soft)] px-1.5 py-0.2 font-mono text-[11px] tabular-nums text-[var(--n-accent)]">
+                <span
+                  aria-hidden="true"
+                  className="rounded bg-[var(--n-accent-soft)] px-1.5 py-0.2 font-mono text-[11px] tabular-nums text-[var(--n-accent)]"
+                >
                   {redaction.vault.length}
                 </span>
               )}
@@ -1161,13 +1164,16 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowHistoryDrawer(true)}
-              aria-label={`History — ${history.length} saved snapshots`}
+              aria-label={`History (${history.length} saved snapshots)`}
               className="inline-flex min-h-[30px] items-center gap-1 rounded-md px-1.5 py-1 text-[12.5px] font-medium text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)] sm:gap-1.5 sm:px-2"
             >
-              <History className="h-3.5 w-3.5" />
+              <History className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">History</span>
               {history.length > 0 && (
-                <span className="rounded bg-[var(--n-surface)] px-1.5 py-0.2 font-mono text-[11px] tabular-nums text-[var(--n-text)]">
+                <span
+                  aria-hidden="true"
+                  className="rounded bg-[var(--n-surface)] px-1.5 py-0.2 font-mono text-[11px] tabular-nums text-[var(--n-text)]"
+                >
                   {history.length}
                 </span>
               )}
