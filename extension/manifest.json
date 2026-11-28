@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "PrivaGuard AI — Context-Aware Privacy Shield",
   "short_name": "PrivaGuard AI",
-  "version": "7.3.0",
+  "version": "7.4.0",
   "description": "Local context-aware PII & format-preserving file shield for Gemini, ChatGPT & Claude. Intercepts pasted text and uploaded DOCX/PDF/JSON/TXT files in RAM (0 B leaked).",
   "permissions": ["storage", "offscreen"],
   "icons": {

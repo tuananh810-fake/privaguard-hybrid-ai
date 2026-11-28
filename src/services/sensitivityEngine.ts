@@ -776,41 +776,47 @@ function applySelectiveRedaction(
     return token;
   };
 
-  // Sort longest first so sub-strings never corrupt longer matches
+  // Single-pass O(L) combined longest-first alternation RegExp protecting existing [TOKEN_N] spans
   const sorted = [...activeEntities].sort((a, b) => b.original.length - a.original.length);
-  let redacted = rawText;
+  if (sorted.length === 0) {
+    return { redactedText: rawText, activeVault: vault };
+  }
+
+  const exactMap = new Map<string, { token: string; source: VaultEntry['source'] }>();
+  const lowerMap = new Map<string, { token: string; source: VaultEntry['source'] }>();
+  const branches: string[] = [];
 
   for (const entity of sorted) {
     const token = register(entity);
+    if (!exactMap.has(entity.original)) exactMap.set(entity.original, { token, source: entity.source });
+    const lower = entity.original.toLowerCase();
+    if (!lowerMap.has(lower)) lowerMap.set(lower, { token, source: entity.source });
+
     const escaped = escapeRegExp(entity.original);
     const startsWord = /^[A-Za-z0-9_]/.test(entity.original);
     const endsWord = /[A-Za-z0-9_]$/.test(entity.original);
-    let pattern = escaped;
     if (entity.category === 'IP') {
-      pattern = `(?<![vV\\d.])${escaped}(?!-(?:rc|alpha|beta|dev|snapshot)[0-9a-zA-Z.-]*\\b)(?!\\.\\d)`;
+      branches.push(
+        `(?<![vV\\d.])${escaped}(?!-(?:rc|alpha|beta|dev|snapshot)[0-9a-zA-Z.-]*\\b)(?!\\.\\d)`
+      );
     } else if (entity.category !== 'SECRET') {
       const pre = startsWord ? '(?<![A-Za-z0-9_])' : '';
       const post = endsWord ? '(?![A-Za-z0-9_])' : '';
-      pattern = `${pre}${escaped}${post}`;
+      branches.push(`${pre}${escaped}${post}`);
+    } else {
+      branches.push(escaped);
     }
-
-    // Protect existing [TOKEN_N] spans while replacing
-    const tokenSpans: Array<{ start: number; end: number }> = [];
-    const spanRgx = /\[[A-Z]+_\d+\]/g;
-    let m: RegExpExecArray | null;
-    while ((m = spanRgx.exec(redacted)) !== null) {
-      tokenSpans.push({ start: m.index, end: m.index + m[0].length });
-    }
-
-    const flags = entity.source === 'regex' ? 'g' : 'gi';
-    redacted = redacted.replace(new RegExp(pattern, flags), (matched, offset: number) => {
-      const end = offset + matched.length;
-      if (tokenSpans.some((s) => offset < s.end && end > s.start)) {
-        return matched;
-      }
-      return token;
-    });
   }
+
+  const combined = new RegExp(`(\\[[A-Z]+_\\d+\\])|(?:${branches.join('|')})`, 'gi');
+  const redacted = rawText.replace(combined, (matched, existingToken: string | undefined) => {
+    if (existingToken) return existingToken;
+    const exact = exactMap.get(matched);
+    if (exact) return exact.token;
+    const ci = lowerMap.get(matched.toLowerCase());
+    if (ci && ci.source !== 'regex') return ci.token;
+    return matched;
+  });
 
   return { redactedText: redacted, activeVault: vault };
 }

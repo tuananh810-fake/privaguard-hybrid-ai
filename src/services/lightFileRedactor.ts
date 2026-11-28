@@ -9,44 +9,53 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/**
+ * Single-pass O(L) multi-pattern vault replacer:
+ * Compiles one longest-first combined RegExp protecting existing [TOKEN_N] spans in the same linear pass,
+ * replacing O(N * L) repeated regex scans with a single O(L) pass.
+ */
 export function replaceWithVault(text: string, vault: VaultEntry[]): string {
   if (!text || vault.length === 0) return text;
-  const sorted = [...vault].sort((a, b) => b.original.length - a.original.length);
-  let out = text;
+  const sorted = [...vault]
+    .filter((e) => e.original && e.original.length >= 2)
+    .sort((a, b) => b.original.length - a.original.length);
+  if (sorted.length === 0) return text;
+
+  const exactMap = new Map<string, VaultEntry>();
+  const lowerMap = new Map<string, VaultEntry>();
+  const branches: string[] = [];
 
   for (const entry of sorted) {
-    if (!entry.original || entry.original.length < 2) continue;
+    if (!exactMap.has(entry.original)) exactMap.set(entry.original, entry);
+    const lower = entry.original.toLowerCase();
+    if (!lowerMap.has(lower)) lowerMap.set(lower, entry);
+
     const escaped = escapeRegExp(entry.original);
     const startsWord = /^[A-Za-z0-9_]/.test(entry.original);
     const endsWord = /[A-Za-z0-9_]$/.test(entry.original);
 
-    let pattern = escaped;
     if (entry.category === 'IP') {
-      pattern = `(?<![vV\\d.])${escaped}(?!-(?:rc|alpha|beta|dev|snapshot)[0-9a-zA-Z.-]*\\b)(?!\\.\\d)`;
+      branches.push(
+        `(?<![vV\\d.])${escaped}(?!-(?:rc|alpha|beta|dev|snapshot)[0-9a-zA-Z.-]*\\b)(?!\\.\\d)`
+      );
     } else if (entry.category !== 'SECRET') {
       const pre = startsWord ? '(?<![A-Za-z0-9_])' : '';
       const post = endsWord ? '(?![A-Za-z0-9_])' : '';
-      pattern = `${pre}${escaped}${post}`;
+      branches.push(`${pre}${escaped}${post}`);
+    } else {
+      branches.push(escaped);
     }
-
-    const tokenSpans: Array<{ start: number; end: number }> = [];
-    const spanRgx = /\[[A-Z]+_\d+\]/g;
-    let m: RegExpExecArray | null;
-    while ((m = spanRgx.exec(out)) !== null) {
-      tokenSpans.push({ start: m.index, end: m.index + m[0].length });
-    }
-
-    const flags = entry.source === 'regex' ? 'g' : 'gi';
-    out = out.replace(new RegExp(pattern, flags), (matched, offset: number) => {
-      const end = offset + matched.length;
-      if (tokenSpans.some((s) => offset < s.end && end > s.start)) {
-        return matched;
-      }
-      return entry.token;
-    });
   }
 
-  return out;
+  const combined = new RegExp(`(\\[[A-Z]+_\\d+\\])|(?:${branches.join('|')})`, 'gi');
+  return text.replace(combined, (matched, existingToken: string | undefined) => {
+    if (existingToken) return existingToken;
+    const exact = exactMap.get(matched);
+    if (exact) return exact.token;
+    const ci = lowerMap.get(matched.toLowerCase());
+    if (ci && ci.source !== 'regex') return ci.token;
+    return matched;
+  });
 }
 
 // ---------------------------------------------------------------------------

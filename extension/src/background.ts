@@ -347,6 +347,19 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (req.type === 'ENSURE_OFFSCREEN') {
+    void (async () => {
+      try {
+        await ensureOffscreenDocument();
+        const ready = await waitForOffscreenReady();
+        safeRespond({ ok: ready, error: ready ? undefined : 'Offscreen PDF worker failed to start' });
+      } catch (err) {
+        safeRespond({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    })();
+    return true;
+  }
+
   if (req.type === 'REDACT_PDF_FILE') {
     void (async () => {
       try {

@@ -282,21 +282,48 @@ export async function redactPdfBuffer(
   let boxesDrawn = 0;
 
   if (canRenderCanvasInEnvironment()) {
-    // Render & JPEG-encode pages in parallel batches of 3 while preserving exact page order
-    const BATCH_SIZE = 3;
-    const renderedPages: Array<{
-      width: number;
-      height: number;
-      jpgBytes: Uint8Array;
-      boxes: number;
-    }> = [];
+    // Selective Dirty-Page Algorithm:
+    // - Clean pages (0 detected boxes & 0 manual boxes): copy original vector page via pdf-lib (~1 ms/page!)
+    // - Dirty pages (>= 1 secret): rasterize & burn solid-black [TOKEN_N] boxes in parallel batches of 3 (0 hidden text!)
+    const pageVaultBoxes = pageItemsList.map((items) =>
+      matchPdfTextItemsToVault(items, analysis.activeVault)
+    );
+    const pageManualBoxLists = Array.from({ length: pageCount }, (_, i) =>
+      manualBoxes.filter((mb) => mb.pageNum === i + 1)
+    );
 
-    for (let start = 0; start < pageCount; start += BATCH_SIZE) {
-      const end = Math.min(pageCount, start + BATCH_SIZE);
+    const dirtyIndices: number[] = [];
+    let hasCleanPages = false;
+    for (let i = 0; i < pageCount; i++) {
+      if (pageVaultBoxes[i].length > 0 || pageManualBoxLists[i].length > 0) {
+        dirtyIndices.push(i);
+      } else {
+        hasCleanPages = true;
+      }
+    }
+
+    let srcPdfLibDoc: Awaited<ReturnType<typeof PDFDocument.load>> | null = null;
+    if (hasCleanPages) {
+      try {
+        srcPdfLibDoc = await PDFDocument.load(bytesCopy, { ignoreEncryption: true });
+      } catch {
+        // Fallback: if pdf-lib cannot parse source directly, rasterize all pages cleanly
+        srcPdfLibDoc = null;
+        dirtyIndices.length = 0;
+        for (let i = 0; i < pageCount; i++) dirtyIndices.push(i);
+      }
+    }
+
+    const renderedMap = new Map<
+      number,
+      { width: number; height: number; jpgBytes: Uint8Array; boxes: number }
+    >();
+    const BATCH_SIZE = 3;
+
+    for (let start = 0; start < dirtyIndices.length; start += BATCH_SIZE) {
+      const slice = dirtyIndices.slice(start, start + BATCH_SIZE);
       const batchResults = await Promise.all(
-        Array.from({ length: end - start }, async (_, offset) => {
-          const pIdx = start + offset;
-          const pNum = pIdx + 1;
+        slice.map(async (pIdx) => {
           const page = extractedPages[pIdx].page;
           const baseViewport = page.getViewport({ scale: 1 });
           const renderViewport = page.getViewport({ scale });
@@ -316,8 +343,7 @@ export async function redactPdfBuffer(
           }).promise;
 
           let localBoxes = 0;
-          const boxes = matchPdfTextItemsToVault(pageItemsList[pIdx], analysis.activeVault);
-          for (const box of boxes) {
+          for (const box of pageVaultBoxes[pIdx]) {
             const p1 = renderViewport.convertToViewportPoint(box.x, box.y);
             const p2 = renderViewport.convertToViewportPoint(box.x + box.width, box.y + box.height);
             const rx = Math.max(0, Math.min(p1[0], p2[0]) - 3);
@@ -336,8 +362,7 @@ export async function redactPdfBuffer(
             localBoxes += 1;
           }
 
-          const pageManualBoxes = manualBoxes.filter((mb) => mb.pageNum === pNum);
-          for (const mb of pageManualBoxes) {
+          for (const mb of pageManualBoxLists[pIdx]) {
             const mx = Math.max(0, Math.round(mb.xRatio * canvas.width));
             const my = Math.max(0, Math.round(mb.yRatio * canvas.height));
             const mw = Math.max(16, Math.round(mb.wRatio * canvas.width));
@@ -354,6 +379,7 @@ export async function redactPdfBuffer(
 
           const jpgBytes = await canvasToJpegBytes(canvas, jpegQuality);
           return {
+            pIdx,
             width: baseViewport.width,
             height: baseViewport.height,
             jpgBytes,
@@ -363,20 +389,26 @@ export async function redactPdfBuffer(
       );
 
       for (const item of batchResults) {
-        if (item) renderedPages.push(item);
+        if (item) renderedMap.set(item.pIdx, item);
       }
     }
 
-    for (const rp of renderedPages) {
-      boxesDrawn += rp.boxes;
-      const embedded = await outPdf.embedJpg(rp.jpgBytes);
-      const outPage = outPdf.addPage([rp.width, rp.height]);
-      outPage.drawImage(embedded, {
-        x: 0,
-        y: 0,
-        width: rp.width,
-        height: rp.height,
-      });
+    for (let pIdx = 0; pIdx < pageCount; pIdx++) {
+      const dirty = renderedMap.get(pIdx);
+      if (dirty) {
+        boxesDrawn += dirty.boxes;
+        const embedded = await outPdf.embedJpg(dirty.jpgBytes);
+        const outPage = outPdf.addPage([dirty.width, dirty.height]);
+        outPage.drawImage(embedded, {
+          x: 0,
+          y: 0,
+          width: dirty.width,
+          height: dirty.height,
+        });
+      } else if (srcPdfLibDoc && pIdx < srcPdfLibDoc.getPageCount()) {
+        const [copiedPage] = await outPdf.copyPages(srcPdfLibDoc, [pIdx]);
+        outPdf.addPage(copiedPage);
+      }
     }
   } else {
     const font = await outPdf.embedFont(StandardFonts.Helvetica);
