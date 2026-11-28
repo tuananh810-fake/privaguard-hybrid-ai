@@ -228,7 +228,9 @@ export const TechDrawer: React.FC<TechDrawerProps> = memo(
                   onChange={(e) => onCloudModelPrefChange(e.target.value as CloudModelPreference)}
                   className="w-full rounded-md border border-[var(--n-border)] bg-[var(--n-bg)] px-3 py-1.5 text-[13px] text-[var(--n-text)] focus:border-[var(--n-accent)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--n-accent)]"
                 >
-                  <option value="auto">Auto ({remoteSettings.cloudModel} → Lite fallback)</option>
+                  <option value="auto">
+                    Auto (Fast Cloud: 3.5 Flash-Lite · Hybrid: {remoteSettings.cloudModel})
+                  </option>
                   <option value="gemini-3.6-flash">Pinned: gemini-3.6-flash (Primary)</option>
                   <option value="gemini-3.5-flash-lite">Fast Lite: gemini-3.5-flash-lite</option>
                 </select>

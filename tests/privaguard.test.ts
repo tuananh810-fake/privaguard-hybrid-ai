@@ -16,12 +16,14 @@ import {
   clearStalledCloudModel,
   CLOUD_TTFT_TIMEOUT_MS,
   extractRiskBanner,
+  FAST_CLOUD_MODEL,
   isCloudModelCoolingDown,
   isMockNanoEcho,
   markCloudModelStalled,
   parseStructuredAudit,
   resolveEffectiveCloudModel,
   sanitizeNanoResult,
+  selectPreferredCloudModel,
   shouldApplyCloudTtftTimeout,
   shouldCacheHybridResponse,
   shouldEmitStreamChunk,
@@ -1132,4 +1134,21 @@ test('v7.2 pure user document export: zero PrivaGuard commentary, zero synthetic
   assert.ok(!pdfAscii.includes('ceo@acmecorp.io'));
   assert.ok(!pdfAscii.includes('AIzaSyD9xK2mPqR8vL1nW4zT7cB0fH6jY3eU5aQ'));
   assert.ok(!pdfAscii.includes('PrivaGuard AI Report'));
+});
+
+test('v7.5 Fast Cloud routing & concise structured audit prompt: routes Fast Cloud directly to Flash-Lite and honors explicit pins', () => {
+  // Auto + Fast Cloud (PREFER_IN_CLOUD / ONLY_IN_CLOUD) -> gemini-3.5-flash-lite directly (1x quota, avoids 3.6 peak 500s)
+  assert.equal(selectPreferredCloudModel('auto', 'PREFER_IN_CLOUD', 'gemini-3.6-flash'), FAST_CLOUD_MODEL);
+  assert.equal(selectPreferredCloudModel('auto', 'ONLY_IN_CLOUD', 'gemini-3.6-flash'), FAST_CLOUD_MODEL);
+  // Auto + Auto Hybrid (PREFER_ON_DEVICE) -> remote default (gemini-3.6-flash)
+  assert.equal(selectPreferredCloudModel('auto', 'PREFER_ON_DEVICE', 'gemini-3.6-flash'), 'gemini-3.6-flash');
+  // Explicit user pins are always honored
+  assert.equal(selectPreferredCloudModel('gemini-3.6-flash', 'PREFER_IN_CLOUD', 'gemini-3.6-flash'), 'gemini-3.6-flash');
+  assert.equal(selectPreferredCloudModel('gemini-3.5-flash-lite', 'PREFER_ON_DEVICE', 'gemini-3.6-flash'), 'gemini-3.5-flash-lite');
+
+  // Tightened risk_audit prompt caps findings and remediations for low-latency structured JSON generation
+  const prompt = buildTaskPrompt('Contract with [SECRET_1] and [EMAIL_1]', 'risk_audit', false);
+  assert.ok(prompt.includes('at most 3 top findings'));
+  assert.ok(prompt.includes('3 concrete remediation steps'));
+  assert.ok(prompt.includes('[SECRET_1]'));
 });

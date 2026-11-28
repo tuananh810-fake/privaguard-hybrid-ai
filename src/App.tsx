@@ -38,6 +38,7 @@ import {
   HybridResponse,
   ModeKey,
   NanoAvailability,
+  selectPreferredCloudModel,
 } from './services/hybridAI';
 import type { ManualPdfBox, SafeDocumentExportFormat } from './services/fileRedactor';
 import type { NanoDiscoveredEntity, NanoDiscoveryResult } from './services/nanoEntityDiscovery';
@@ -157,6 +158,15 @@ export default function App() {
   const nanoScanAbortRef = useRef<AbortController | null>(null);
   const nanoScannedTextRef = useRef<string | null>(null);
   const nanoEntitiesRef = useRef<NanoDiscoveredEntity[]>([]);
+  const nanoSpeculativePromiseRef = useRef<{
+    text: string;
+    promise: Promise<NanoDiscoveryResult | null>;
+  } | null>(null);
+  const nanoSpeculativeSkipTextRef = useRef<string | null>(null);
+  const runningRef = useRef(false);
+  const scanningNanoRef = useRef(false);
+  runningRef.current = running;
+  scanningNanoRef.current = scanningNano;
   const rafRef = useRef<number | null>(null);
   const outputContainerRef = useRef<HTMLDivElement>(null);
   const historyModuleRef = useRef<typeof import('./services/historyStore') | null>(null);
@@ -351,8 +361,8 @@ export default function App() {
   const redaction = useMemo(() => contextAnalysisToRedaction(contextAnalysis), [contextAnalysis]);
 
   const effectiveCloudModel = useMemo(
-    () => (cloudModelPref === 'auto' ? remoteSettings.cloudModel : cloudModelPref),
-    [cloudModelPref, remoteSettings.cloudModel]
+    () => selectPreferredCloudModel(cloudModelPref, mode, remoteSettings.cloudModel),
+    [cloudModelPref, mode, remoteSettings.cloudModel]
   );
 
   const handleCloudModelPrefChange = useCallback((pref: CloudModelPreference) => {
@@ -471,6 +481,7 @@ export default function App() {
   const handleToggleCategory = useCallback((key: PiiCategory) => {
     nanoScanAbortRef.current?.abort();
     nanoScannedTextRef.current = null;
+    nanoSpeculativeSkipTextRef.current = null;
     setNanoScanCompleted(false);
     setNanoScanNotice(null);
     setNanoScanTruncated(false);
@@ -488,11 +499,94 @@ export default function App() {
   const handleCancelNanoScan = useCallback(() => {
     nanoScanAbortRef.current?.abort();
     nanoScanAbortRef.current = null;
+    nanoSpeculativePromiseRef.current = null;
+    nanoSpeculativeSkipTextRef.current = rawText;
     setScanningNano(false);
     setNanoScanTruncated(false);
     setNanoScanTimedOut(false);
     setNanoScanNotice('Nano scan cancelled');
-  }, []);
+  }, [rawText]);
+
+  // v7.5.0: Speculative background Gemini Nano pre-scan while the user inspects the document/preview.
+  // Eliminates the sequential Nano wait when clicking "Analyze safely" (0 ms cache hit or joins in-flight scan).
+  useEffect(() => {
+    if (
+      nanoStatus !== 'available' ||
+      extractingFile ||
+      rawText.trim().length < 20 ||
+      nanoScannedTextRef.current === rawText ||
+      nanoSpeculativeSkipTextRef.current === rawText
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let controller: AbortController | null = null;
+    const targetText = rawText;
+    const timer = window.setTimeout(() => {
+      if (
+        cancelled ||
+        runningRef.current ||
+        scanningNanoRef.current ||
+        nanoScannedTextRef.current === targetText
+      ) {
+        return;
+      }
+
+      controller = new AbortController();
+      nanoScanAbortRef.current = controller;
+      const activeController = controller;
+
+      let scanPromise: Promise<NanoDiscoveryResult | null> | null = null;
+      scanPromise = (async () => {
+        try {
+          const regexOnly = redactLocally(targetText, [], categories);
+          const { discoverSemanticEntitiesWithNano, NANO_AUTO_SCAN_TIMEOUT_MS } = await import(
+            './services/nanoEntityDiscovery'
+          );
+          const localScan = await discoverSemanticEntitiesWithNano(targetText, {
+            alreadyMaskedByRegex: regexOnly.vault.map((v) => v.original),
+            timeoutMs: NANO_AUTO_SCAN_TIMEOUT_MS,
+            signal: activeController.signal,
+          });
+          if (activeController.signal.aborted || cancelled) return null;
+
+          const scanDone = !localScan.timedOut && localScan.usedNano;
+          nanoEntitiesRef.current = localScan.entities;
+          nanoScannedTextRef.current = scanDone ? targetText : null;
+          if (!scanDone) {
+            nanoSpeculativeSkipTextRef.current = targetText;
+          }
+          setNanoScanCompleted(scanDone);
+          setAiDiscoveredEntities(localScan.entities);
+          setNanoScanTruncated(localScan.truncated && localScan.scannedChars > 0);
+          setNanoScanTimedOut(localScan.timedOut);
+          setNanoScanNotice(formatNanoScanNotice(localScan));
+          return localScan;
+        } catch {
+          return null;
+        } finally {
+          if (nanoScanAbortRef.current === activeController) {
+            nanoScanAbortRef.current = null;
+          }
+          if (nanoSpeculativePromiseRef.current?.promise === scanPromise) {
+            nanoSpeculativePromiseRef.current = null;
+          }
+        }
+      })();
+
+      nanoSpeculativePromiseRef.current = { text: targetText, promise: scanPromise };
+    }, 450);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller?.abort();
+      if (nanoSpeculativePromiseRef.current?.text === targetText) {
+        nanoSpeculativePromiseRef.current = null;
+      }
+    };
+  }, [nanoStatus, rawText, categories, extractingFile]);
 
   const handleScanNano = useCallback(async () => {
     if (nanoStatus !== 'available' || !rawText.trim() || scanningNano) return;
@@ -656,12 +750,24 @@ export default function App() {
     try {
       const effectiveMode: ModeKey = !effectiveOnline ? 'ONLY_ON_DEVICE' : mode;
 
-      nanoScanAbortRef.current?.abort();
       let discovered: NanoDiscoveredEntity[] = [];
       if (nanoStatus === 'available') {
         if (nanoScannedTextRef.current === rawText) {
           discovered = nanoEntitiesRef.current;
+        } else if (nanoSpeculativePromiseRef.current?.text === rawText) {
+          // Join the already-running speculative background Nano scan instead of restarting it.
+          const inFlight = nanoSpeculativePromiseRef.current.promise;
+          const onUserAbort = () => nanoScanAbortRef.current?.abort();
+          controller.signal.addEventListener('abort', onUserAbort, { once: true });
+          try {
+            const specScan = await inFlight;
+            if (controller.signal.aborted) return;
+            discovered = specScan ? specScan.entities : nanoEntitiesRef.current;
+          } finally {
+            controller.signal.removeEventListener('abort', onUserAbort);
+          }
         } else {
+          nanoScanAbortRef.current?.abort();
           const regexOnly = redactLocally(rawText, [], categories);
           const { discoverSemanticEntitiesWithNano, NANO_AUTO_SCAN_TIMEOUT_MS } = await import(
             './services/nanoEntityDiscovery'

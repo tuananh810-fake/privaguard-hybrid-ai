@@ -1,7 +1,20 @@
 export type AnalysisTask = 'executive' | 'risk_audit' | 'action_plan' | 'quick_offline';
 
+export const FAST_CLOUD_MODEL = 'gemini-3.5-flash-lite';
 export const CLOUD_TTFT_TIMEOUT_MS = 6_000;
 export const STALLED_MODEL_COOLDOWN_MS = 3 * 60_000;
+
+export function selectPreferredCloudModel(
+  cloudModelPref: 'auto' | 'gemini-3.6-flash' | 'gemini-3.5-flash-lite',
+  modeKey: string,
+  remoteDefaultModel: string
+): string {
+  if (cloudModelPref !== 'auto') return cloudModelPref;
+  if (modeKey === 'PREFER_IN_CLOUD' || modeKey === 'ONLY_IN_CLOUD') {
+    return FAST_CLOUD_MODEL;
+  }
+  return remoteDefaultModel;
+}
 
 export function markCloudModelStalled(
   stalledModels: Map<string, number>,
@@ -263,7 +276,7 @@ export function buildTaskPrompt(redactedText: string, task: AnalysisTask, hasIma
     case 'quick_offline':
       return `${keepTokensRule}${imageHint}\nGive a crisp 3-bullet summary and 1-sentence tone assessment of the following anonymized note:\n\n${redactedText}`;
     case 'risk_audit':
-      return `${keepTokensRule}${imageHint}\nYou are a Senior Security & Legal Auditor. Analyze this anonymized document for security & compliance risks (SOC2, GDPR, HIPAA, PCI-DSS, OWASP), referencing exact placeholders and actionable remediation steps.\n\nDocument:\n${redactedText}`;
+      return `${keepTokensRule}${imageHint}\nYou are a Senior Security & Legal Auditor. Analyze this anonymized document for security & compliance risks (SOC2, GDPR, HIPAA, PCI-DSS, OWASP). Be concise and high-signal: return at most 3 top findings (1-2 sentences each) and 3 concrete remediation steps, referencing exact placeholders.\n\nDocument:\n${redactedText}`;
     case 'action_plan':
       return `${keepTokensRule}${imageHint}\nExtract a prioritized Action Plan in Markdown from this anonymized document:\n### Urgent Next Steps (24h)\n### Owners & Deliverables\n### Follow-up Checklist\n\nDocument:\n${redactedText}`;
     case 'executive':

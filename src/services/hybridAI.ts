@@ -7,12 +7,14 @@ import {
   clearStalledCloudModel,
   CLOUD_TTFT_TIMEOUT_MS,
   extractRiskBanner,
+  FAST_CLOUD_MODEL,
   isMockNanoEcho,
   markCloudModelStalled,
   ParsedRiskBanner,
   parseStructuredAudit,
   resolveEffectiveCloudModel,
   sanitizeNanoResult,
+  selectPreferredCloudModel,
   shouldApplyCloudTtftTimeout,
   shouldCacheHybridResponse,
   shouldEmitStreamChunk,
@@ -29,7 +31,14 @@ export type {
   StructuredFinding,
   StructuredRemediation,
 };
-export { buildTaskPrompt, extractRiskBanner, parseStructuredAudit, structuredAuditToMarkdown };
+export {
+  buildTaskPrompt,
+  extractRiskBanner,
+  FAST_CLOUD_MODEL,
+  parseStructuredAudit,
+  selectPreferredCloudModel,
+  structuredAuditToMarkdown,
+};
 
 export type ModeKey = 'PREFER_ON_DEVICE' | 'ONLY_ON_DEVICE' | 'PREFER_IN_CLOUD' | 'ONLY_IN_CLOUD';
 
@@ -200,7 +209,14 @@ function isRateLimitOrTransientError(err: unknown): boolean {
     msg.includes('resource_exhausted') ||
     msg.includes('quota') ||
     msg.includes('rate limit') ||
+    msg.includes('500') ||
+    msg.includes('502') ||
     msg.includes('503') ||
+    msg.includes('504') ||
+    msg.includes('high demand') ||
+    msg.includes('experiencing') ||
+    msg.includes('internal') ||
+    msg.includes('unavailable') ||
     msg.includes('overloaded') ||
     msg.includes('404') ||
     msg.includes('not found') ||
@@ -308,6 +324,8 @@ async function runSingleStream(
             generationConfig: {
               responseMimeType: 'application/json',
               responseSchema: SECURITY_AUDIT_SCHEMA,
+              maxOutputTokens: 1024,
+              temperature: 0.2,
             },
           }
         : {}),
