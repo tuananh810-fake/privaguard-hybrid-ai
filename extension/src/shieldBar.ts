@@ -204,6 +204,11 @@ function renderFileCard(root: HTMLDivElement, pending: PendingFileIntercept, cb:
     head.append(titleWrap, closeBtn);
     const actions = document.createElement('div');
     actions.className = 'pg-actions';
+    if (/refresh this tab|context invalidated/i.test(pending.errorMsg || '')) {
+      actions.appendChild(
+        makeButton('Reload tab', 'pg-btn primary', () => window.location.reload())
+      );
+    }
     actions.appendChild(makeButton('Send original anyway', 'pg-btn', cb.onSendOriginalFile));
     actions.appendChild(makeButton('Cancel', 'pg-btn ghost', cb.onCancelFile));
     card.append(head, actions);

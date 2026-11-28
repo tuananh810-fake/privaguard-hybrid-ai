@@ -153,7 +153,14 @@ export async function sanitizeInterceptedFile(
       }>((resolve) => {
         chrome.runtime.sendMessage(
           { type: 'REDACT_PDF_FILE', base64Bytes: b64, smartContextGuard },
-          (r?: unknown) => resolve((r as typeof resp) || { ok: false, error: 'No response from PDF worker' })
+          (r?: unknown) => {
+            const lastErr = (chrome.runtime as unknown as { lastError?: { message?: string } }).lastError;
+            if (lastErr?.message) {
+              resolve({ ok: false, error: lastErr.message });
+              return;
+            }
+            resolve((r as typeof resp) || { ok: false, error: 'No response from PDF worker' });
+          }
         );
       });
 
@@ -222,7 +229,10 @@ export async function sanitizeInterceptedFile(
     onPassthroughUnsupported();
   } catch (err) {
     pending.processing = false;
-    pending.errorMsg = err instanceof Error ? err.message : String(err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    pending.errorMsg = /Extension context invalidated/i.test(rawMsg)
+      ? 'Extension was reloaded — refresh this tab (F5) and drop your file again.'
+      : rawMsg;
     onUpdate();
   }
 }

@@ -257,6 +257,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         for (let attempt = 0; attempt < 6; attempt++) {
           const pong = await new Promise<boolean>((resolve) => {
             chrome.runtime.sendMessage({ type: 'OFFSCREEN_PING' }, (r?: unknown) => {
+              void (chrome.runtime as unknown as { lastError?: unknown }).lastError;
               resolve(Boolean((r as { ok?: boolean } | undefined)?.ok));
             });
           });
@@ -270,6 +271,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             smartContextGuard: req.smartContextGuard !== false,
           },
           (resp?: unknown) => {
+            const lastErr = (chrome.runtime as unknown as { lastError?: { message?: string } }).lastError;
+            if (lastErr?.message) {
+              sendResponse({ ok: false, error: lastErr.message });
+              return;
+            }
             sendResponse(resp ?? { ok: false, error: 'Offscreen PDF redactor did not respond' });
           }
         );
