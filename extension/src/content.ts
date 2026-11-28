@@ -47,12 +47,53 @@ let nanoScanning = false;
 let dismissedSignature = '';
 let pendingFile: PendingFileIntercept | null = null;
 let debounceTimer: number | null = null;
+let replyScanTimer: number | null = null;
+let observerAttached = false;
+let lastScannedText = '';
+let lastRenderKey = '';
 
 // Strictly RAM-only tab vault (cleared on reload/unload, never persisted)
 const ramVault = new Map<string, VaultEntry>();
 let repliesRevealed = false;
+let cachedHasReplyTokens = false;
 
-function render(): void {
+function ensureReplyObserverAttached(): void {
+  if (observerAttached || ramVault.size === 0 || !document.body) return;
+  observerAttached = true;
+  replyObserver.observe(document.body, { childList: true, subtree: true });
+}
+
+function render(force = false): void {
+  const hasReplyTokens =
+    ramVault.size > 0 && !pendingFile && !lastAnalysis
+      ? cachedHasReplyTokens || hasTokensInReplies(ramVault)
+      : false;
+  cachedHasReplyTokens = hasReplyTokens;
+
+  const renderKey = [
+    settings.enabled ? '1' : '0',
+    pendingFile
+      ? `f:${pendingFile.originalFile.name}:${pendingFile.processing ? 1 : 0}:${pendingFile.errorMsg || ''}:${pendingFile.analysis?.contextKind || ''}`
+      : 'nof',
+    lastAnalysis
+      ? `a:${lastAnalysis.contextKind}:${lastAnalysis.maskedByDefault.length}:${lastAnalysis.keptSafeByContext.length}`
+      : 'noa',
+    Object.entries(activeCategories)
+      .filter(([, v]) => v === false)
+      .map(([k]) => k)
+      .join(','),
+    nanoAvailable ? 'n1' : 'n0',
+    nanoScanning ? 'ns1' : 'ns0',
+    ramVault.size,
+    lastRawBeforeMask !== null ? 'u1' : 'u0',
+    hasReplyTokens ? 'rt1' : 'rt0',
+    repliesRevealed ? 'rr1' : 'rr0',
+    dismissedSignature,
+  ].join('|');
+
+  if (!force && renderKey === lastRenderKey) return;
+  lastRenderKey = renderKey;
+
   renderShieldBar(
     {
       enabled: settings.enabled,
@@ -63,7 +104,7 @@ function render(): void {
       nanoScanning,
       ramVaultSize: ramVault.size,
       canUndoMask: lastRawBeforeMask !== null,
-      hasReplyTokens: hasTokensInReplies(ramVault),
+      hasReplyTokens,
       repliesRevealed,
       dismissedSignature,
     },
@@ -71,12 +112,16 @@ function render(): void {
   );
 }
 
-function runScanNow(editor: EditableTarget): void {
+function runScanNow(editor: EditableTarget, force = false): void {
   if (!settings.enabled) {
+    lastRenderKey = '';
     clearShieldBar();
     return;
   }
   const text = readEditorText(editor);
+  if (!force && text === lastScannedText) return;
+  lastScannedText = text;
+
   if (!text.trim()) {
     lastAnalysis = null;
     render();
@@ -126,6 +171,8 @@ const callbacks: ShieldBarCallbacks = {
     const safeFile = cur.sanitizedFile!;
     const activeVault = cur.analysis!.activeVault;
     for (const entry of activeVault) ramVault.set(entry.token, entry);
+    cachedHasReplyTokens = false;
+    ensureReplyObserverAttached();
     try {
       chrome.runtime.sendMessage({ type: 'INCREMENT_SHIELDED', delta: activeVault.length });
     } catch {
@@ -142,6 +189,7 @@ const callbacks: ShieldBarCallbacks = {
     if (!activeEditor || lastRawBeforeMask === null) return;
     writeEditorText(activeEditor, lastRawBeforeMask);
     lastRawBeforeMask = null;
+    lastScannedText = '';
     scheduleScan(activeEditor, 0);
   },
   onToggleRevealReplies() {
@@ -154,7 +202,7 @@ const callbacks: ShieldBarCallbacks = {
   },
   onToggleCategory(cat: PiiCategory) {
     activeCategories = { ...activeCategories, [cat]: activeCategories[cat] === false };
-    if (activeEditor) runScanNow(activeEditor);
+    if (activeEditor) runScanNow(activeEditor, true);
   },
   onMaskEditor(strictAll: boolean) {
     if (!activeEditor) return;
@@ -169,7 +217,10 @@ const callbacks: ShieldBarCallbacks = {
 
     lastRawBeforeMask = raw;
     for (const entry of analysis.activeVault) ramVault.set(entry.token, entry);
+    cachedHasReplyTokens = false;
+    ensureReplyObserverAttached();
     writeEditorText(activeEditor, analysis.redactedText);
+    lastScannedText = analysis.redactedText;
     lastAnalysis = null;
     dismissedSignature = '';
     try {
@@ -206,7 +257,7 @@ const callbacks: ShieldBarCallbacks = {
               }
             }
           }
-          if (activeEditor) runScanNow(activeEditor);
+          if (activeEditor) runScanNow(activeEditor, true);
           else render();
         }
       );
@@ -256,7 +307,8 @@ document.addEventListener(
     const editor = resolveEditor(e.target);
     if (editor) {
       dismissedSignature = '';
-      scheduleScan(editor, 0);
+      lastScannedText = '';
+      scheduleScan(editor, 16);
     }
   },
   true
@@ -267,7 +319,7 @@ document.addEventListener(
   (e) => {
     if (bypassedEvents.has(e) || !isPromptEditor(e.target)) return;
     const editor = resolveEditor(e.target);
-    if (editor) scheduleScan(editor, 120);
+    if (editor) scheduleScan(editor, 280);
   },
   true
 );
@@ -302,12 +354,21 @@ document.addEventListener(
   true
 );
 
+// Only attached lazily once ramVault has shielded tokens, and throttled to 450ms
+// so streaming replies on Gemini/ChatGPT never trigger DOM thrashing.
 const replyObserver = new MutationObserver(() => {
-  if (ramVault.size > 0 && !lastAnalysis && !pendingFile && !repliesRevealed && hasTokensInReplies(ramVault)) {
-    render();
+  if (ramVault.size === 0 || lastAnalysis || pendingFile || repliesRevealed || cachedHasReplyTokens) {
+    return;
   }
+  if (replyScanTimer !== null) return;
+  replyScanTimer = window.setTimeout(() => {
+    replyScanTimer = null;
+    if (ramVault.size > 0 && !lastAnalysis && !pendingFile && !repliesRevealed && hasTokensInReplies(ramVault)) {
+      cachedHasReplyTokens = true;
+      render();
+    }
+  }, 450);
 });
-if (document.body) replyObserver.observe(document.body, { childList: true, subtree: true });
 
 try {
   chrome.runtime.sendMessage({ type: 'GET_SETTINGS' }, (resp?: { ok?: boolean; settings?: ExtensionSettings }) => {
@@ -319,8 +380,12 @@ try {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes.privaguard_settings?.newValue) {
       settings = changes.privaguard_settings.newValue as ExtensionSettings;
-      if (!settings.enabled) clearShieldBar();
-      else if (activeEditor) runScanNow(activeEditor);
+      if (!settings.enabled) {
+        lastRenderKey = '';
+        clearShieldBar();
+      } else if (activeEditor) {
+        runScanNow(activeEditor, true);
+      }
     }
   });
 } catch {

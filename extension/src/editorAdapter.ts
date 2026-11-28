@@ -24,7 +24,15 @@ export function readEditorText(editor: EditableTarget): string {
   if (editor instanceof HTMLTextAreaElement) {
     return editor.value;
   }
-  return editor.innerText || editor.textContent || '';
+  // Zero-reflow read (avoids editor.innerText which forces synchronous layout reflow on Gemini/Quill)
+  if (editor.children.length > 0) {
+    const lines: string[] = [];
+    for (let i = 0; i < editor.children.length; i++) {
+      lines.push(editor.children[i].textContent || '');
+    }
+    return lines.join('\n');
+  }
+  return editor.textContent || '';
 }
 
 export function writeEditorText(editor: EditableTarget, nextText: string): void {
@@ -59,30 +67,29 @@ export function writeEditorText(editor: EditableTarget, nextText: string): void 
   );
 }
 
-function findReplyContainers(): HTMLElement[] {
-  const selectors = [
-    '[data-message-author-role="assistant"]',
-    'model-response',
-    '.model-response-text',
-    '.font-claude-message',
-    '[data-testid="assistant-message"]',
-    '.markdown',
-  ];
-  const set = new Set<HTMLElement>();
-  for (const sel of selectors) {
-    document.querySelectorAll<HTMLElement>(sel).forEach((el) => {
-      if (!el.closest('#privaguard-ext-root') && !el.isContentEditable) {
-        set.add(el);
-      }
-    });
+const COMBINED_REPLY_SELECTOR =
+  'model-response, [data-message-author-role="assistant"], .font-claude-message, [data-testid="assistant-message"]';
+
+function findReplyContainers(limitRecent = 6): HTMLElement[] {
+  const nodes = document.querySelectorAll<HTMLElement>(COMBINED_REPLY_SELECTOR);
+  if (nodes.length === 0) return [];
+  const start = limitRecent > 0 ? Math.max(0, nodes.length - limitRecent) : 0;
+  const out: HTMLElement[] = [];
+  for (let i = start; i < nodes.length; i++) {
+    const el = nodes[i];
+    if (!el.isContentEditable && el.id !== 'privaguard-ext-root') {
+      out.push(el);
+    }
   }
-  return Array.from(set);
+  return out;
 }
 
 export function hasTokensInReplies(ramVault: Map<string, VaultEntry>): boolean {
   if (ramVault.size === 0) return false;
-  for (const box of findReplyContainers()) {
-    const text = box.textContent || '';
+  const containers = findReplyContainers(4);
+  for (let i = containers.length - 1; i >= 0; i--) {
+    const text = containers[i].textContent || '';
+    if (!text.includes('[')) continue;
     for (const token of ramVault.keys()) {
       if (text.includes(token)) return true;
     }
@@ -94,7 +101,7 @@ export function setRepliesRevealState(
   ramVault: Map<string, VaultEntry>,
   reveal: boolean
 ): boolean {
-  const containers = findReplyContainers();
+  const containers = findReplyContainers(0);
   if (reveal) {
     for (const box of containers) {
       const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);

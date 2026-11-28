@@ -5,7 +5,7 @@ import path from 'node:path';
 const ROOT = process.cwd();
 const OUT_DIR = path.resolve(ROOT, 'extension', 'dist');
 
-async function bundleEntry(name, entryPath, format) {
+async function bundleEntry(name, entryPath, format, external = []) {
   await build({
     configFile: false,
     publicDir: false,
@@ -25,6 +25,7 @@ async function bundleEntry(name, entryPath, format) {
         fileName: () => `${name}.js`,
       },
       rolldownOptions: {
+        external,
         output: {
           codeSplitting: false,
         },
@@ -40,7 +41,12 @@ async function main() {
   await bundleEntry('content', 'extension/src/content.ts', 'iife');
   await bundleEntry('background', 'extension/src/background.ts', 'es');
   await bundleEntry('popup', 'extension/src/popup.ts', 'iife');
-  await bundleEntry('offscreen', 'extension/src/offscreen.ts', 'es');
+  await bundleEntry('offscreen', 'extension/src/offscreen.ts', 'es', [
+    'pdfjs-dist/build/pdf.worker.min.mjs?url',
+    'pdfjs-dist/legacy/build/pdf.mjs',
+    'mammoth',
+    'jszip',
+  ]);
 
   await Promise.all([
     copyFile(path.join(ROOT, 'extension', 'manifest.json'), path.join(OUT_DIR, 'manifest.json')),

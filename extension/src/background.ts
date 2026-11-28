@@ -253,6 +253,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     void (async () => {
       try {
         await ensureOffscreenDocument();
+        // Wait briefly for offscreen listener readiness on cold boot (up to 6 retries x 60ms)
+        for (let attempt = 0; attempt < 6; attempt++) {
+          const pong = await new Promise<boolean>((resolve) => {
+            chrome.runtime.sendMessage({ type: 'OFFSCREEN_PING' }, (r?: unknown) => {
+              resolve(Boolean((r as { ok?: boolean } | undefined)?.ok));
+            });
+          });
+          if (pong) break;
+          await new Promise((r) => setTimeout(r, 60));
+        }
         chrome.runtime.sendMessage(
           {
             type: 'OFFSCREEN_REDACT_PDF',

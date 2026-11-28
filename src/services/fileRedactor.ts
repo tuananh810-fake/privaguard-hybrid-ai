@@ -12,10 +12,6 @@ import {
   replaceWithVault,
 } from './lightFileRedactor.ts';
 import { buildCleanPdfBytes, buildNativeDocxBytes } from './reportExporter.ts';
-import {
-  renderRedactedDocxToPdfBytes,
-  renderStructuredTextToPdfBytes,
-} from './richPdfRenderer.ts';
 
 export {
   redactCsvTextPreservingStructure,
@@ -187,6 +183,8 @@ export async function redactPdfBuffer(
   options: ContextGuardOptions & {
     maxPages?: number;
     scale?: number;
+    jpegQuality?: number;
+    skipRenderIfClean?: boolean;
     pdfWorkerSrc?: string;
     manualBoxes?: ManualPdfBox[];
   } = {}
@@ -198,7 +196,8 @@ export async function redactPdfBuffer(
   metadataStripped: boolean;
 }> {
   const maxPages = options.maxPages ?? 25;
-  const scale = options.scale ?? 1.75;
+  const scale = options.scale ?? 1.6;
+  const jpegQuality = options.jpegQuality ?? 0.88;
   const manualBoxes = options.manualBoxes ?? [];
   const isBrowserEnv = typeof window !== 'undefined';
   const legacyPdfjsId = 'pdfjs-dist/legacy/build/pdf.mjs';
@@ -248,6 +247,22 @@ export async function redactPdfBuffer(
 
   const fullText = pageTexts.filter(Boolean).join('\n\n');
   const analysis = analyzeWithContextGuard(fullText, options);
+
+  // Ultra-fast path for extension interception on clean/educational PDFs: skip heavy canvas rasterization!
+  if (
+    options.skipRenderIfClean &&
+    analysis.activeVault.length === 0 &&
+    manualBoxes.length === 0
+  ) {
+    await loadingTask.destroy();
+    return {
+      bytes: bytesCopy,
+      analysis,
+      pagesRedacted: 0,
+      boxesDrawn: 0,
+      metadataStripped: false,
+    };
+  }
 
   const outPdf = await PDFDocument.create();
   outPdf.setTitle('');
@@ -315,7 +330,7 @@ export async function redactPdfBuffer(
         boxesDrawn += 1;
       }
 
-      const jpgBytes = await canvasToJpegBytes(canvas, 0.9);
+      const jpgBytes = await canvasToJpegBytes(canvas, jpegQuality);
       const embedded = await outPdf.embedJpg(jpgBytes);
       const outPage = outPdf.addPage([baseViewport.width, baseViewport.height]);
       outPage.drawImage(embedded, {
@@ -496,6 +511,7 @@ export async function exportSanitizedDocumentAs(
       ...options,
       visualHighlightTokens: false,
     });
+    const { renderRedactedDocxToPdfBytes } = await import('./richPdfRenderer.ts');
     const pdfBytes = await renderRedactedDocxToPdfBytes(
       redactedDocx.bytes,
       safeStem,
@@ -545,16 +561,19 @@ export async function exportSanitizedDocumentAs(
         : structuredKind === 'json'
           ? redactJsonTextPreservingSyntax(rawText, options).redactedText
           : analysis.redactedText;
-    const bytes =
-      typeof document !== 'undefined'
-        ? await renderStructuredTextToPdfBytes(
-            structuredKind,
-            textForPdf,
-            safeStem,
-            analysis.activeVault.length,
-            false
-          )
-        : await buildCleanPdfBytes('', textForPdf, false);
+    let bytes: Uint8Array;
+    if (typeof document !== 'undefined') {
+      const { renderStructuredTextToPdfBytes } = await import('./richPdfRenderer.ts');
+      bytes = await renderStructuredTextToPdfBytes(
+        structuredKind,
+        textForPdf,
+        safeStem,
+        analysis.activeVault.length,
+        false
+      );
+    } else {
+      bytes = await buildCleanPdfBytes('', textForPdf, false);
+    }
     const mimeType = 'application/pdf';
     return {
       blob: new Blob([bytes.buffer as ArrayBuffer], { type: mimeType }),

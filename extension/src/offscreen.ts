@@ -25,6 +25,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     smartContextGuard?: boolean;
   };
 
+  if (req.type === 'OFFSCREEN_PING') {
+    sendResponse({ ok: true });
+    return false;
+  }
+
   if (req.type !== 'OFFSCREEN_REDACT_PDF') return false;
 
   void (async () => {
@@ -34,6 +39,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       const res = await redactPdfBuffer(inputBytes, {
         smartContextGuard: req.smartContextGuard !== false,
         pdfWorkerSrc,
+        scale: 1.35,
+        jpegQuality: 0.82,
+        skipRenderIfClean: true,
       });
 
       sendResponse({
