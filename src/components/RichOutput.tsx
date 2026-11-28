@@ -15,6 +15,8 @@ function tokenStyle(token: string): string {
     return 'bg-[#FAEBDD] text-[#9A4D0B] dark:bg-[#38291A] dark:text-[#FCD34D]';
   if (token.startsWith('[ID_'))
     return 'bg-[#FBF3DB] text-[#8A5A00] dark:bg-[#352C18] dark:text-[#FDE68A]';
+  if (token.startsWith('[DOB_'))
+    return 'bg-[#F3E8FF] text-[#6B21A8] dark:bg-[#2E1F3D] dark:text-[#D8B4FE]';
   if (token.startsWith('[EMAIL_'))
     return 'bg-[#DDEBF1] text-[#1D5B79] dark:bg-[#1B2F3A] dark:text-[#7DD3FC]';
   if (token.startsWith('[PHONE_'))

@@ -5,7 +5,8 @@ import { CategoryFilter, PiiCategory, RedactionResult } from '../services/piiVau
 export const CATEGORY_LABELS: { key: PiiCategory; label: string }[] = [
   { key: 'SECRET', label: 'API keys & secrets' },
   { key: 'CARD', label: 'Cards & IBAN' },
-  { key: 'ID', label: 'SSN & CCCD' },
+  { key: 'ID', label: 'IDs (CCCD, Student, SSN)' },
+  { key: 'DOB', label: 'Dates of birth' },
   { key: 'EMAIL', label: 'Emails' },
   { key: 'PHONE', label: 'Phones' },
   { key: 'IP', label: 'IP addresses' },

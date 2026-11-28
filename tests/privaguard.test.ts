@@ -48,7 +48,12 @@ import {
   analyzeWithContextGuard,
   classifyIpAddress,
   computeShannonEntropy,
+  extractContextualIds,
+  extractDatesOfBirth,
   extractLabeledPersonNames,
+  extractPrivateOrganizations,
+  extractStreetAddresses,
+  extractVietnamesePersonNames,
   isKnownTestCard,
   isPlaceholderSecret,
   isValidLuhn,
@@ -1278,4 +1283,84 @@ test('v8.0 automatic labeled person detection: masks names without manual custom
   assert.ok(!analysis.redactedText.includes('Nguyễn Minh Khôi'));
   assert.ok(analysis.redactedText.includes('John Doe'), 'Dummy decoy name must stay untouched');
   assert.equal(analysis.leaksFound, 0);
+});
+
+test('v8.3 real-world Vietnamese student roster: redacts names, student IDs, DOBs, and street addresses without masking course title', () => {
+  const roster = [
+    'DANH SÁCH LỚP ĐHCN (CHIỀU THỨ 2 - PHÒNG 306B)',
+    'STT Mã SV Họ và tên Ngày sinh',
+    '1 24022761 Nguyễn Thái An 10/8/2006',
+    '2 24022496 Lê Tuấn Anh 28/10/2006',
+    '9 24020064 Phí Dương Đạt 26/07/2006',
+    '10 24022508 Tạ Văn Đạt 22/10/2006',
+    '11 24021409 Đào Văn Đức 4/1/2006',
+    '16 23021262 Nguyễn Trọng Minh Hiếu 26/06/2005',
+    '34 22027506 Lý Văn Lộc 11/6/2003',
+    '40 24020249 Đặng Thị Hoàng Ngân 14/03/2006',
+    '45 23020634 Hà Thị Kim Oanh 20/01/2005',
+    '47 24020289 Đàm Thiên Quốc 10/10/2006',
+    '48 24020293 Đỗ Ngọc Sơn 12/2/2006',
+    '61 24022072 Nguyễn Trung Việt 29/01/2006',
+    'Cơ sở Mỹ Đình - Ngõ 6 Trần Hữu Dực, Phường Từ Liêm, Hà Nội (Tòa nhà VAS)',
+    'Tổng SV: 39 | Học phần: Tư tưởng Hồ Chí Minh | GK (0.3): 7.5 | CHUYÊN CẦN (0,1): 8.5',
+    'Đơn vị tài trợ: Công ty Cổ phần Công nghệ Ánh Dương',
+  ].join('\n');
+
+  const names = extractVietnamesePersonNames(roster);
+  assert.ok(names.includes('Nguyễn Thái An'));
+  assert.ok(names.includes('Phí Dương Đạt'));
+  assert.ok(names.includes('Tạ Văn Đạt'));
+  assert.ok(names.includes('Nguyễn Trọng Minh Hiếu'));
+  assert.ok(names.includes('Lý Văn Lộc'));
+  assert.ok(names.includes('Hà Thị Kim Oanh'));
+  assert.ok(names.includes('Đàm Thiên Quốc'));
+  assert.ok(names.includes('Đỗ Ngọc Sơn'));
+  assert.ok(!names.includes('Hồ Chí Minh'), 'Course title "Tư tưởng Hồ Chí Minh" must not be falsely tagged as student');
+  assert.ok(!names.includes('Trần Hữu Dực'), 'Street name "Ngõ 6 Trần Hữu Dực" must be ADDRESS, not PERSON');
+
+  const ids = extractContextualIds(roster);
+  assert.ok(ids.includes('24022761'));
+  assert.ok(ids.includes('23021262'));
+  assert.ok(ids.includes('24022072'));
+  assert.ok(!ids.includes('39'));
+
+  const dobs = extractDatesOfBirth(roster);
+  assert.ok(dobs.includes('10/8/2006'));
+  assert.ok(dobs.includes('4/1/2006'));
+  assert.ok(dobs.includes('14/03/2006'));
+  assert.ok(dobs.includes('29/01/2006'));
+
+  const addrs = extractStreetAddresses(roster);
+  assert.ok(addrs.some((a) => a.includes('Ngõ 6 Trần Hữu Dực, Phường Từ Liêm, Hà Nội')));
+
+  const orgs = extractPrivateOrganizations(roster);
+  assert.ok(orgs.some((o) => o.includes('Công ty Cổ phần Công nghệ Ánh Dương')));
+
+  const analysis = analyzeWithContextGuard(roster, { smartContextGuard: true });
+  assert.equal(analysis.leaksFound, 0);
+  // Every single student name, student ID, DOB, and address must be redacted
+  for (const secret of [
+    'Nguyễn Thái An',
+    '24022761',
+    '10/8/2006',
+    'Phí Dương Đạt',
+    '24020064',
+    'Đặng Thị Hoàng Ngân',
+    '14/03/2006',
+    '4/1/2006',
+    'Nguyễn Trung Việt',
+    '24022072',
+    'Ngõ 6 Trần Hữu Dực, Phường Từ Liêm, Hà Nội',
+    'Công ty Cổ phần Công nghệ Ánh Dương',
+  ]) {
+    assert.ok(!analysis.redactedText.includes(secret), `Secret leaked in roster: ${secret}`);
+  }
+  // Course title and grades remain cleanly readable
+  assert.ok(analysis.redactedText.includes('Tư tưởng Hồ Chí Minh'));
+  assert.ok(analysis.redactedText.includes('7.5'));
+  assert.ok(analysis.redactedText.includes('8.5'));
+  assert.ok(analysis.activeVault.some((v) => v.category === 'DOB'));
+  assert.ok(analysis.activeVault.some((v) => v.category === 'ID'));
+  assert.ok(analysis.activeVault.some((v) => v.category === 'PERSON'));
+  assert.ok(analysis.activeVault.some((v) => v.category === 'ADDRESS'));
 });

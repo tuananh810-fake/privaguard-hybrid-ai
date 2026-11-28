@@ -2,6 +2,7 @@ export type PiiCategory =
   | 'SECRET'
   | 'CARD'
   | 'ID'
+  | 'DOB'
   | 'EMAIL'
   | 'PHONE'
   | 'IP'
@@ -56,6 +57,7 @@ export const DEFAULT_CATEGORY_FILTER: CategoryFilter = {
   SECRET: true,
   CARD: true,
   ID: true,
+  DOB: true,
   EMAIL: true,
   PHONE: true,
   IP: true,
@@ -118,6 +120,7 @@ const CATEGORY_WEIGHT: Record<PiiCategory, number> = {
   SECRET: 35,
   CARD: 30,
   ID: 25,
+  DOB: 12,
   EMAIL: 10,
   PHONE: 12,
   IP: 12,
@@ -200,6 +203,9 @@ export function redactLocally(
   }
 
   if (
+    enabledCategories.ID ||
+    enabledCategories.DOB ||
+    enabledCategories.CARD ||
     enabledCategories.PERSON ||
     enabledCategories.ORG ||
     enabledCategories.ADDRESS ||
@@ -237,7 +243,15 @@ export function redactLocally(
         if (!lowerRedacted.includes(lower)) continue;
         if (!termByLower.has(lower)) {
           termByLower.set(lower, { source: term.source, category: term.category });
-          patterns.push(escapeRegExp(term.text));
+          const escaped = escapeRegExp(term.text);
+          // Prevent numeric/date/ID substrings (e.g. "4/1/2006" inside "14/1/2006") from partial-matching
+          if (term.category === 'DOB' || term.category === 'ID' || /^\d/.test(term.text)) {
+            const pre = /^\d/.test(term.text) ? '(?<!\\d)' : '(?<![A-Za-z0-9_])';
+            const post = /\d$/.test(term.text) ? '(?!\\d)' : '(?![A-Za-z0-9_])';
+            patterns.push(`${pre}${escaped}${post}`);
+          } else {
+            patterns.push(escaped);
+          }
         }
       }
 

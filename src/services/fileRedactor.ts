@@ -1,4 +1,4 @@
-import { getFileExtension } from './documentParser.ts';
+import { getFileExtension, reconstructPdfPageText, type RawPdfTextItem } from './documentParser.ts';
 import type { VaultEntry } from './piiVault.ts';
 import type {
   DocxCachedSession,
@@ -123,6 +123,7 @@ export function matchPdfTextItemsToVault(
   const boxes: PdfRedactionBox[] = [];
   const sorted = [...activeVault].sort((a, b) => b.original.length - a.original.length);
   const lowerJoined = joined.toLowerCase();
+  const coveredCharSpans: Array<{ start: number; end: number }> = [];
 
   for (const entry of sorted) {
     if (!entry.original || entry.original.length < 2) continue;
@@ -133,11 +134,17 @@ export function matchPdfTextItemsToVault(
       continue;
     }
     const escaped = escapeRegExp(entry.original);
-    const rgx = new RegExp(escaped, entry.source === 'regex' ? 'g' : 'gi');
+    const isNumericOrDate = entry.category === 'DOB' || entry.category === 'ID' || /^\d/.test(entry.original);
+    const pattern = isNumericOrDate
+      ? `${/^\d/.test(entry.original) ? '(?<!\\d)' : '(?<![A-Za-z0-9_])'}${escaped}${/\d$/.test(entry.original) ? '(?!\\d)' : '(?![A-Za-z0-9_])'}`
+      : escaped;
+    const rgx = new RegExp(pattern, entry.source === 'regex' ? 'g' : 'gi');
     let m: RegExpExecArray | null;
     while ((m = rgx.exec(joined)) !== null) {
       const mStart = m.index;
       const mEnd = mStart + m[0].length;
+      if (coveredCharSpans.some((c) => mStart >= c.start && mEnd <= c.end)) continue;
+      coveredCharSpans.push({ start: mStart, end: mEnd });
       const matchedSpans = spans.filter((s) => s.end > mStart && s.start < mEnd);
       if (matchedSpans.length === 0) continue;
 
@@ -324,7 +331,7 @@ export async function redactPdfBuffer(
         return {
           page,
           items,
-          text: strings.join(' ').replace(/\s{2,}/g, ' ').trim(),
+          text: reconstructPdfPageText(content.items as RawPdfTextItem[]),
         };
       })
     );
