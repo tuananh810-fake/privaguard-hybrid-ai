@@ -752,7 +752,10 @@ export default function App() {
 
       let discovered: NanoDiscoveredEntity[] = [];
       if (nanoStatus === 'available') {
-        if (nanoScannedTextRef.current === rawText) {
+        if (
+          nanoScannedTextRef.current === rawText ||
+          nanoSpeculativeSkipTextRef.current === rawText
+        ) {
           discovered = nanoEntitiesRef.current;
         } else if (nanoSpeculativePromiseRef.current?.text === rawText) {
           // Join the already-running speculative background Nano scan instead of restarting it.
