@@ -41,7 +41,7 @@ async function main() {
   await bundleEntry('content', 'extension/src/content.ts', 'iife');
   await bundleEntry('background', 'extension/src/background.ts', 'es');
   await bundleEntry('popup', 'extension/src/popup.ts', 'iife');
-  await bundleEntry('offscreen', 'extension/src/offscreen.ts', 'es', [
+  await bundleEntry('pdfRedactor', 'extension/src/pdfRedactor.ts', 'es', [
     'pdfjs-dist/build/pdf.worker.min.mjs?url',
     'pdfjs-dist/legacy/build/pdf.mjs',
     'mammoth',
@@ -51,14 +51,9 @@ async function main() {
   await Promise.all([
     copyFile(path.join(ROOT, 'extension', 'manifest.json'), path.join(OUT_DIR, 'manifest.json')),
     copyFile(path.join(ROOT, 'extension', 'src', 'popup.html'), path.join(OUT_DIR, 'popup.html')),
-    copyFile(path.join(ROOT, 'extension', 'src', 'offscreen.html'), path.join(OUT_DIR, 'offscreen.html')),
     copyFile(path.join(ROOT, 'extension', 'playground.html'), path.join(OUT_DIR, 'playground.html')),
     copyFile(path.join(ROOT, 'public', 'icon-192.png'), path.join(OUT_DIR, 'icons', 'icon-192.png')),
     copyFile(path.join(ROOT, 'public', 'icon-512.png'), path.join(OUT_DIR, 'icons', 'icon-512.png')),
-    copyFile(
-      path.join(ROOT, 'node_modules', 'pdfjs-dist', 'build', 'pdf.worker.min.mjs'),
-      path.join(OUT_DIR, 'pdf.worker.min.mjs')
-    ),
   ]);
 
   console.log(`\nPrivaGuard Chrome Extension MV3 built cleanly -> ${OUT_DIR}`);

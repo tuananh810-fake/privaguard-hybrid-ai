@@ -153,11 +153,11 @@ function scheduleScan(editor: EditableTarget, delayMs: number): void {
 
 const callbacks: ShieldBarCallbacks = {
   onCancelFile() {
-    if (pendingFile?.sourceKind === 'input' && pendingFile.inputEl) {
+    if (!pendingFile?.autoAttached && pendingFile?.sourceKind === 'input' && pendingFile.inputEl) {
       pendingFile.inputEl.value = '';
     }
     pendingFile = null;
-    render();
+    render(true);
   },
   onSendOriginalFile() {
     if (!pendingFile) return;
@@ -267,6 +267,7 @@ function startFileIntercept(file: File, sourceKind: 'input' | 'drop', inputEl: H
     metadataStripped: false,
     processing: true,
     processingMs: null,
+    autoAttached: false,
     isImage: false,
     errorMsg: null,
     sourceKind,
@@ -278,7 +279,23 @@ function startFileIntercept(file: File, sourceKind: 'input' | 'drop', inputEl: H
   void sanitizeInterceptedFile(
     nextPending,
     settings.smartContextGuard,
-    () => render(),
+    () => {
+      // Auto-attach sanitized (or clean original) file directly into the AI chat as soon as redaction completes!
+      if (!nextPending.processing && !nextPending.errorMsg && !nextPending.isImage && nextPending.analysis && !nextPending.autoAttached) {
+        nextPending.autoAttached = true;
+        const { contextKind, activeVault } = nextPending.analysis;
+        if (contextKind === 'CLEAN' || contextKind === 'EDUCATIONAL_SYNTHETIC') {
+          dispatchFileToHost(nextPending.originalFile, nextPending);
+        } else if (nextPending.sanitizedFile) {
+          for (const entry of activeVault) ramVault.set(entry.token, entry);
+          cachedHasReplyTokens = false;
+          ensureReplyObserverAttached();
+          safeNotify({ type: 'INCREMENT_SHIELDED', delta: activeVault.length });
+          dispatchFileToHost(nextPending.sanitizedFile, nextPending);
+        }
+      }
+      render(true);
+    },
     () => {
       pendingFile = null;
       render();
@@ -373,7 +390,7 @@ try {
     })
     .catch(() => {});
 
-  // Lazily check Nano availability + pre-warm offscreen PDF worker while user is idle
+  // Lazily check Nano availability while user is idle
   const warmup = () => {
     void safeSendMessage<{ ok?: boolean; nano?: { available: boolean } }>(
       { type: 'CHECK_NANO' },
@@ -383,7 +400,6 @@ try {
         nanoAvailable = Boolean(res.data.nano?.available);
       }
     });
-    safeNotify({ type: 'WARMUP_OFFSCREEN' });
   };
   const idleWin = window as unknown as {
     requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;

@@ -28,7 +28,7 @@ jobs:
         run: npm run verify
 
       - name: Typecheck Chrome Extension (strict)
-        run: npx tsc --ignoreConfig --noEmit --strict --allowImportingTsExtensions --target ES2022 --module ESNext --moduleResolution bundler --skipLibCheck extension/src/chrome.d.ts extension/src/runtimeBridge.ts extension/src/background.ts extension/src/content.ts extension/src/editorAdapter.ts extension/src/fileInterceptor.ts extension/src/shieldBar.ts extension/src/offscreen.ts extension/src/popup.ts src/vite-env.d.ts
+        run: npx tsc --ignoreConfig --noEmit --strict --allowImportingTsExtensions --target ES2022 --module ESNext --moduleResolution bundler --skipLibCheck extension/src/chrome.d.ts extension/src/runtimeBridge.ts extension/src/background.ts extension/src/content.ts extension/src/editorAdapter.ts extension/src/fileInterceptor.ts extension/src/shieldBar.ts extension/src/pdfRedactor.ts extension/src/popup.ts src/vite-env.d.ts
 
       - name: Build Chrome Extension (MV3)
         run: npm run build:extension

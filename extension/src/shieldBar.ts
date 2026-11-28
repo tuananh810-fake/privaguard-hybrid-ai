@@ -231,28 +231,37 @@ function renderFileCard(root: HTMLDivElement, pending: PendingFileIntercept, cb:
 
   if (contextKind === 'CLEAN' || contextKind === 'EDUCATIONAL_SYNTHETIC') {
     card.className = 'pg-bar edu';
-    title.textContent =
-      contextKind === 'CLEAN'
+    title.textContent = pending.autoAttached
+      ? `PrivaGuard · ${pending.originalFile.name} attached (clean)`
+      : contextKind === 'CLEAN'
         ? `PrivaGuard · ${pending.originalFile.name} looks clean`
         : `PrivaGuard · Homework/sample file (${pending.originalFile.name})`;
     title.appendChild(badge);
     const sub = document.createElement('div');
     sub.className = 'pg-sub';
-    sub.textContent = `${summaryLabel} · 0 live secrets detected.`;
+    sub.textContent = `${summaryLabel} · 0 live secrets detected${speedTag}.`;
     titleWrap.append(title, sub);
     head.append(titleWrap, closeBtn);
 
     const actions = document.createElement('div');
     actions.className = 'pg-actions';
-    actions.appendChild(makeButton(`Send ${pending.originalFile.name}`, 'pg-btn primary', cb.onSendOriginalFile));
-    actions.appendChild(makeButton('Cancel', 'pg-btn ghost', cb.onCancelFile));
+    if (!pending.autoAttached) {
+      actions.appendChild(makeButton(`Send ${pending.originalFile.name}`, 'pg-btn primary', cb.onSendOriginalFile));
+    }
+    actions.appendChild(makeButton('Done', 'pg-btn ghost', cb.onCancelFile));
     card.append(head, actions);
     root.appendChild(card);
     return;
   }
 
-  card.className = contextKind === 'MIXED_HYBRID' ? 'pg-bar mixed' : 'pg-bar sens';
-  title.textContent = `PrivaGuard · Upload paused (${maskedByDefault.length} secret${maskedByDefault.length === 1 ? '' : 's'} found)`;
+  card.className = pending.autoAttached
+    ? 'pg-bar done'
+    : contextKind === 'MIXED_HYBRID'
+      ? 'pg-bar mixed'
+      : 'pg-bar sens';
+  title.textContent = pending.autoAttached
+    ? `PrivaGuard · Protected ${maskedByDefault.length} secret${maskedByDefault.length === 1 ? '' : 's'} · Attached ${pending.sanitizedFile.name}`
+    : `PrivaGuard · Upload paused (${maskedByDefault.length} secret${maskedByDefault.length === 1 ? '' : 's'} found)`;
   title.appendChild(badge);
   const sub = document.createElement('div');
   sub.className = 'pg-sub';
@@ -262,10 +271,14 @@ function renderFileCard(root: HTMLDivElement, pending: PendingFileIntercept, cb:
 
   const actions = document.createElement('div');
   actions.className = 'pg-actions';
-  actions.appendChild(makeButton(`Send ${pending.sanitizedFile.name}`, 'pg-btn primary', cb.onSendSanitizedFile));
-  actions.appendChild(makeButton('Download safe copy', 'pg-btn', cb.onDownloadSanitizedFile));
+  actions.appendChild(makeButton('Download safe copy', 'pg-btn primary', cb.onDownloadSanitizedFile));
+  if (!pending.autoAttached) {
+    actions.appendChild(makeButton(`Send ${pending.sanitizedFile.name}`, 'pg-btn', cb.onSendSanitizedFile));
+  } else {
+    actions.appendChild(makeButton('Re-attach safe file', 'pg-btn', cb.onSendSanitizedFile));
+  }
   actions.appendChild(makeButton('Send original', 'pg-btn ghost', cb.onSendOriginalFile));
-  actions.appendChild(makeButton('Cancel', 'pg-btn ghost', cb.onCancelFile));
+  actions.appendChild(makeButton('Done', 'pg-btn ghost', cb.onCancelFile));
   card.append(head, actions);
   root.appendChild(card);
 }

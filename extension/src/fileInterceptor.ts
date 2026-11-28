@@ -7,7 +7,7 @@ import {
   redactDocxBuffer,
   redactJsonTextPreservingSyntax,
 } from '../../src/services/lightFileRedactor';
-import { base64ToBytesFast, bytesToBase64Fast, safeSendMessage } from './runtimeBridge';
+import type { redactPdfBuffer as RedactPdfBufferFn } from '../../src/services/fileRedactor';
 
 export interface PendingFileIntercept {
   originalFile: File;
@@ -17,11 +17,33 @@ export interface PendingFileIntercept {
   metadataStripped: boolean;
   processing: boolean;
   processingMs: number | null;
+  autoAttached: boolean;
   isImage: boolean;
   errorMsg: string | null;
   sourceKind: 'input' | 'drop';
   inputEl: HTMLInputElement | null;
   dropTarget: EventTarget | null;
+}
+
+let pdfRedactorModPromise: Promise<{ redactPdfBuffer: typeof RedactPdfBufferFn }> | null = null;
+
+async function loadLocalPdfRedactor(): Promise<{ redactPdfBuffer: typeof RedactPdfBufferFn }> {
+  if (!pdfRedactorModPromise) {
+    const file = 'pdfRedactor.js';
+    const url =
+      typeof chrome !== 'undefined' && chrome.runtime?.getURL
+        ? chrome.runtime.getURL(file)
+        : `${window.location.origin}/${file}`;
+    pdfRedactorModPromise = import(/* @vite-ignore */ url) as Promise<{
+      redactPdfBuffer: typeof RedactPdfBufferFn;
+    }>;
+  }
+  try {
+    return await pdfRedactorModPromise;
+  } catch (err) {
+    pdfRedactorModPromise = null;
+    throw err;
+  }
 }
 
 const TEXT_EXTS = new Set(['txt', 'md', 'log', 'env', 'csv', 'json']);
@@ -134,48 +156,25 @@ export async function sanitizeInterceptedFile(
     }
 
     if (ext === 'pdf' || mime === 'application/pdf') {
-      const buf = new Uint8Array(await file.arrayBuffer());
-      const b64 = await bytesToBase64Fast(buf);
+      // Zero-IPC, Zero-Base64, Zero-Timeout in-process PDF redaction via lazy web_accessible_resource!
+      const [buf, { redactPdfBuffer }] = await Promise.all([
+        file.arrayBuffer(),
+        loadLocalPdfRedactor(),
+      ]);
+      const res = await redactPdfBuffer(buf, {
+        smartContextGuard,
+        scale: 1.25,
+        jpegQuality: 0.78,
+        skipRenderIfClean: true,
+      });
 
-      type OffscreenPdfResp = {
-        ok?: boolean;
-        unchanged?: boolean;
-        base64Bytes?: string;
-        analysis?: ContextGuardAnalysis;
-        metadataStripped?: boolean;
-        error?: string;
-      };
-
-      // Always route via background SW -> pre-warmed offscreen.html (Chrome MV3 requires SW relay from content scripts)
-      const msg = await safeSendMessage<OffscreenPdfResp>(
-        {
-          type: 'REDACT_PDF_FILE',
-          base64Bytes: b64,
-          smartContextGuard,
-        },
-        20_000
-      );
-
-      const resp = msg.data;
-      if (!msg.ok || !resp?.ok || !resp.analysis) {
-        const rawErr = msg.error || resp?.error || 'Could not sanitize PDF locally';
-        pending.processing = false;
-        pending.processingMs = Math.round(performance.now() - started);
-        pending.errorMsg = /Extension context invalidated/i.test(rawErr)
-          ? 'Extension was reloaded — refresh this tab (F5) and drop your file again.'
-          : rawErr;
-        onUpdate();
-        return;
-      }
-
-      const outBytes =
-        resp.unchanged || !resp.base64Bytes ? buf : await base64ToBytesFast(resp.base64Bytes);
+      const outBytes = res.pagesRedacted === 0 && res.boxesDrawn === 0 ? new Uint8Array(buf) : res.bytes;
       pending.sanitizedFile = new File([outBytes.buffer as ArrayBuffer], safeFileName(file.name), {
         type: 'application/pdf',
       });
-      pending.analysis = resp.analysis;
+      pending.analysis = res.analysis;
       pending.formatPreserved = true;
-      pending.metadataStripped = Boolean(resp.metadataStripped);
+      pending.metadataStripped = res.metadataStripped;
       pending.processing = false;
       pending.processingMs = Math.round(performance.now() - started);
       onUpdate();
