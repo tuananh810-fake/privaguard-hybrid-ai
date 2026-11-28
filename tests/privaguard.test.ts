@@ -48,6 +48,7 @@ import {
   analyzeWithContextGuard,
   classifyIpAddress,
   computeShannonEntropy,
+  extractLabeledPersonNames,
   isKnownTestCard,
   isPlaceholderSecret,
   isValidLuhn,
@@ -1250,6 +1251,8 @@ test('v7.6 DocumentSession cachedPdf reuse: redactPdfBuffer reuses pre-extracted
         ],
       ],
       fullText: 'Secret email: ceo@cached-demo.io',
+      renderedPages: new Map(),
+      inFlightRenders: new Map(),
     },
   });
 
@@ -1260,4 +1263,19 @@ test('v7.6 DocumentSession cachedPdf reuse: redactPdfBuffer reuses pre-extracted
   const pdfAscii = Buffer.from(cachedRes.bytes).toString('latin1');
   assert.ok(pdfAscii.startsWith('%PDF-'));
   assert.ok(!pdfAscii.includes('ceo@cached-demo.io'));
+});
+
+test('v8.0 automatic labeled person detection: masks names without manual custom terms while rejecting decoys', () => {
+  const sample =
+    'Reported by: Nguyen Tuan Anh\nPatient: Sarah Jenkins | Client: David Chen\nBệnh nhân: Nguyễn Minh Khôi\nClient: John Doe';
+  const names = extractLabeledPersonNames(sample);
+  assert.deepEqual(names, ['Nguyen Tuan Anh', 'Sarah Jenkins', 'David Chen', 'Nguyễn Minh Khôi']);
+
+  const analysis = analyzeWithContextGuard(sample, { smartContextGuard: true });
+  assert.ok(!analysis.redactedText.includes('Nguyen Tuan Anh'));
+  assert.ok(!analysis.redactedText.includes('Sarah Jenkins'));
+  assert.ok(!analysis.redactedText.includes('David Chen'));
+  assert.ok(!analysis.redactedText.includes('Nguyễn Minh Khôi'));
+  assert.ok(analysis.redactedText.includes('John Doe'), 'Dummy decoy name must stay untouched');
+  assert.equal(analysis.leaksFound, 0);
 });

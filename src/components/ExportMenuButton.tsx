@@ -17,6 +17,7 @@ interface ExportMenuButtonProps {
   align?: 'left' | 'right';
   placement?: 'down' | 'up';
   size?: 'xs' | 'sm';
+  variant?: 'ghost' | 'primary';
   title?: string;
 }
 
@@ -29,6 +30,7 @@ export const ExportMenuButton: React.FC<ExportMenuButtonProps> = ({
   align = 'right',
   placement = 'down',
   size = 'sm',
+  variant = 'ghost',
   title,
 }) => {
   const [open, setOpen] = useState(false);
@@ -53,9 +55,11 @@ export const ExportMenuButton: React.FC<ExportMenuButtonProps> = ({
   }, [open]);
 
   const btnClasses =
-    size === 'xs'
-      ? 'inline-flex items-center gap-1 rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] px-2 py-1 text-[11.5px] font-medium text-[var(--n-text)] transition hover:bg-[var(--n-hover)] disabled:cursor-not-allowed disabled:opacity-40'
-      : 'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)] disabled:cursor-not-allowed disabled:opacity-45';
+    variant === 'primary'
+      ? 'inline-flex items-center gap-1.5 rounded-md bg-[var(--n-accent)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--n-accent-fg)] transition hover:bg-[var(--n-accent-hover)] disabled:cursor-not-allowed disabled:opacity-45'
+      : size === 'xs'
+        ? 'inline-flex items-center gap-1 rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] px-2 py-1 text-[11.5px] font-medium text-[var(--n-text)] transition hover:bg-[var(--n-hover)] disabled:cursor-not-allowed disabled:opacity-40'
+        : 'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)] disabled:cursor-not-allowed disabled:opacity-45';
 
   return (
     <div ref={rootRef} className="relative inline-block">

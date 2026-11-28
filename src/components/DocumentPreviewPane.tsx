@@ -20,9 +20,10 @@ interface DocumentPreviewPaneProps {
   vault: VaultEntry[];
   ignoredValues: string[];
   manualPdfBoxes: ManualPdfBox[];
-  onAddManualBox: (box: ManualPdfBox) => void;
-  onRemoveManualBox: (id: string) => void;
-  onAddManualTerm: (term: string) => void;
+  lockedVisualMode?: PreviewVisualMode;
+  allowDrawBox?: boolean;
+  onAddManualBox?: (box: ManualPdfBox) => void;
+  onRemoveManualBox?: (id: string) => void;
   onWhitelistValue: (value: string) => void;
   onRestoreWhitelisted: (value: string) => void;
 }
@@ -97,13 +98,15 @@ export const DocumentPreviewPane: React.FC<DocumentPreviewPaneProps> = ({
   vault,
   ignoredValues,
   manualPdfBoxes,
+  lockedVisualMode,
+  allowDrawBox = true,
   onAddManualBox,
   onRemoveManualBox,
-  onAddManualTerm,
   onWhitelistValue,
   onRestoreWhitelisted,
 }) => {
-  const [visualMode, setVisualMode] = useState<PreviewVisualMode>('leaks');
+  const [localVisualMode, setLocalVisualMode] = useState<PreviewVisualMode>('leaks');
+  const visualMode = lockedVisualMode ?? localVisualMode;
   const ext = getFileExtension(file.name);
   const mime = (file.type || '').toLowerCase();
 
@@ -136,46 +139,48 @@ export const DocumentPreviewPane: React.FC<DocumentPreviewPaneProps> = ({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* Unified Dual-Mode Inspection Bar */}
-      <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] px-2.5 py-1.5 text-[12px]">
-        <div
-          role="group"
-          aria-label="Document preview overlay mode"
-          className="inline-flex items-center rounded-md border border-[var(--n-border)] bg-[var(--n-bg)] p-0.5"
-        >
-          <button
-            type="button"
-            onClick={() => setVisualMode('leaks')}
-            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11.5px] font-medium transition ${
-              visualMode === 'leaks'
-                ? 'bg-[var(--n-danger-soft)] text-[var(--n-danger)]'
-                : 'text-[var(--n-muted)] hover:text-[var(--n-text)]'
-            }`}
+      {/* Inspection Bar (only show mode toggle if not locked to one pane role) */}
+      {!lockedVisualMode && (
+        <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] px-2.5 py-1.5 text-[12px]">
+          <div
+            role="group"
+            aria-label="Document preview overlay mode"
+            className="inline-flex items-center rounded-md border border-[var(--n-border)] bg-[var(--n-bg)] p-0.5"
           >
-            <Eye className="h-3 w-3" />
-            Highlight leaks
-          </button>
-          <button
-            type="button"
-            onClick={() => setVisualMode('redacted')}
-            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11.5px] font-medium transition ${
-              visualMode === 'redacted'
-                ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
-                : 'text-[var(--n-muted)] hover:text-[var(--n-text)]'
-            }`}
-          >
-            <EyeOff className="h-3 w-3" />
-            Redacted preview
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => setLocalVisualMode('leaks')}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11.5px] font-medium transition ${
+                visualMode === 'leaks'
+                  ? 'bg-[var(--n-danger-soft)] text-[var(--n-danger)]'
+                  : 'text-[var(--n-muted)] hover:text-[var(--n-text)]'
+              }`}
+            >
+              <Eye className="h-3 w-3" />
+              Highlight leaks
+            </button>
+            <button
+              type="button"
+              onClick={() => setLocalVisualMode('redacted')}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11.5px] font-medium transition ${
+                visualMode === 'redacted'
+                  ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                  : 'text-[var(--n-muted)] hover:text-[var(--n-text)]'
+              }`}
+            >
+              <EyeOff className="h-3 w-3" />
+              Redacted preview
+            </button>
+          </div>
 
-        <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--n-muted)]">
-          <ShieldCheck className="h-3.5 w-3.5 text-[var(--n-accent)]" />
-          {totalDetections > 0
-            ? `${totalDetections} protected item${totalDetections === 1 ? '' : 's'} · click any highlight to whitelist`
-            : 'No leaks detected on original layout'}
-        </span>
-      </div>
+          <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--n-muted)]">
+            <ShieldCheck className="h-3.5 w-3.5 text-[var(--n-accent)]" />
+            {totalDetections > 0
+              ? `${totalDetections} protected · click any highlight to keep visible`
+              : 'No leaks detected'}
+          </span>
+        </div>
+      )}
 
       {/* Session Whitelist Recovery Strip */}
       {ignoredValues.length > 0 && (
@@ -213,6 +218,7 @@ export const DocumentPreviewPane: React.FC<DocumentPreviewPaneProps> = ({
               vault={vault}
               visualMode={visualMode}
               manualBoxes={manualPdfBoxes}
+              allowDrawBox={allowDrawBox}
               onAddManualBox={onAddManualBox}
               onRemoveManualBox={onRemoveManualBox}
               onWhitelistValue={onWhitelistValue}
@@ -224,7 +230,6 @@ export const DocumentPreviewPane: React.FC<DocumentPreviewPaneProps> = ({
             session={documentSession}
             vault={vault}
             visualMode={visualMode}
-            onAddManualTerm={onAddManualTerm}
             onWhitelistValue={onWhitelistValue}
           />
         ) : kind === 'csv' && csvData ? (

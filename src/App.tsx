@@ -8,7 +8,18 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { History, KeyRound, Moon, RefreshCw, Settings, ShieldCheck, Sun, X } from 'lucide-react';
+import {
+  Cloud,
+  Cpu,
+  History,
+  KeyRound,
+  Moon,
+  RefreshCw,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sun,
+  X,
+} from 'lucide-react';
 import { loadRemoteSettings, prewarmAppCheck, RemoteSettings } from './firebase';
 import { SAMPLE_DOCUMENTS } from './data/samples';
 import {
@@ -30,8 +41,7 @@ import {
   AttachedImage,
   buildTaskPrompt,
   checkChromeNanoAvailability,
-  clearCloudModelCooldown,
-  CloudModelPreference,
+  FAST_CLOUD_MODEL,
   FollowUpMessage,
   generateFollowUpStream,
   generateHybridStream,
@@ -39,18 +49,17 @@ import {
   ModeKey,
   NanoAvailability,
   PartialStructuredAudit,
-  selectPreferredCloudModel,
 } from './services/hybridAI';
 import type { ManualPdfBox, SafeDocumentExportFormat } from './services/fileRedactor';
 import type { DocumentSession } from './services/documentSession';
 import type { NanoDiscoveredEntity, NanoDiscoveryResult } from './services/nanoEntityDiscovery';
 import { classifyDroppedFile } from './services/documentParser';
 import type { SavedAnalysis } from './services/historyStore';
-import { DocumentInputPanel, InputTabKey } from './components/DocumentInputPanel';
-import { AnalysisOutputPanel, RunMetrics } from './components/AnalysisOutputPanel';
+import { DocumentInputPanel, SourceTabKey } from './components/DocumentInputPanel';
+import { AnalysisOutputPanel, OutputTabKey, RunMetrics } from './components/AnalysisOutputPanel';
 
-const TechDrawer = lazy(() =>
-  import('./components/TechDrawer').then((m) => ({ default: m.TechDrawer }))
+const ProtectionDrawer = lazy(() =>
+  import('./components/ProtectionDrawer').then((m) => ({ default: m.ProtectionDrawer }))
 );
 const HistoryDrawer = lazy(() =>
   import('./components/HistoryStrip').then((m) => ({ default: m.HistoryDrawer }))
@@ -60,26 +69,7 @@ const ImageRedactorModal = lazy(() =>
 );
 
 type ThemeMode = 'light' | 'dark';
-
-function formatNanoScanNotice(scan: NanoDiscoveryResult): string {
-  const count = scan.entities.length;
-  const entityLabel = count === 1 ? 'entity' : 'entities';
-  if (scan.timedOut) {
-    const secs = Math.max(1, Math.round(scan.latencyMs / 1000));
-    return count > 0
-      ? `Nano timed out (${secs}s) · kept ${count} partial ${entityLabel}`
-      : `Nano timed out (${secs}s) · retry scan or mark names manually`;
-  }
-  if (!scan.usedNano) {
-    return 'Nano unavailable for this scan · mark names manually';
-  }
-  if (scan.truncated && scan.scannedChars > 0) {
-    return `Nano scanned first ${scan.scannedChars.toLocaleString()} of ${scan.totalChars.toLocaleString()} chars · found ${count} ${entityLabel} · mark later names manually`;
-  }
-  return count > 0
-    ? `Nano found ${count} semantic ${entityLabel}`
-    : 'Nano scan complete · 0 new entities';
-}
+type AppMode = 'hybrid' | 'on_device';
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => {
@@ -87,56 +77,46 @@ export default function App() {
     return localStorage.getItem('privaguard_theme') === 'dark' ? 'dark' : 'light';
   });
 
+  // Core document & file session state
   const [rawText, setRawText] = useState(SAMPLE_DOCUMENTS[0].content);
   const deferredRawText = useDeferredValue(rawText);
+  const [originalFile, setOriginalFile] = useState<File | null>(null);
+  const [documentSession, setDocumentSession] = useState<DocumentSession | null>(null);
+  const [fileMeta, setFileMeta] = useState<string | null>(null);
+  const [extractingFile, setExtractingFile] = useState(false);
 
-  const [customTerms, setCustomTerms] = useState('Nguyen Tuan Anh, Sarah Jenkins, David Chen');
-  const [ignoredValues, setIgnoredValues] = useState<string[]>([]);
-  const [manualPdfBoxes, setManualPdfBoxes] = useState<ManualPdfBox[]>([]);
-  const [swUpdateReady, setSwUpdateReady] = useState(false);
+  // Protection & local visual redaction state
   const [categories, setCategories] = useState<CategoryFilter>(DEFAULT_CATEGORY_FILTER);
   const [smartContextGuard, setSmartContextGuard] = useState(true);
+  const [ignoredValues, setIgnoredValues] = useState<string[]>([]);
+  const [manualPdfBoxes, setManualPdfBoxes] = useState<ManualPdfBox[]>([]);
   const [attachedImage, setAttachedImage] = useState<AttachedImage | null>(null);
   const [imageMaskCount, setImageMaskCount] = useState(0);
   const [showImageRedactor, setShowImageRedactor] = useState(false);
-  const [extractingFile, setExtractingFile] = useState(false);
-  const [fileMeta, setFileMeta] = useState<string | null>(null);
-  const [originalFile, setOriginalFile] = useState<File | null>(null);
-  const [documentSession, setDocumentSession] = useState<DocumentSession | null>(null);
-  const [exportingSafeFile, setExportingSafeFile] = useState(false);
-  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
-  const [mode, setMode] = useState<ModeKey>('PREFER_ON_DEVICE');
-  const [cloudModelPref, setCloudModelPref] = useState<CloudModelPreference>('auto');
-  const [task, setTask] = useState<AnalysisTask>('risk_audit');
-  const [inputTab, setInputTab] = useState<InputTabKey>('original');
-  const [showTechDrawer, setShowTechDrawer] = useState(false);
-  const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
-
+  // 2-Mode architecture: always picks the fastest optimal path automatically
+  const [appMode, setAppMode] = useState<AppMode>('hybrid');
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
-  const [simulatedOffline, setSimulatedOffline] = useState(false);
   const [nanoStatus, setNanoStatus] = useState<NanoAvailability>('unavailable');
-  const [nanoChecked, setNanoChecked] = useState(false);
-  const [nanoBannerDismissed, setNanoBannerDismissed] = useState(() => {
-    try {
-      return typeof localStorage !== 'undefined' && localStorage.getItem('privaguard_nano_banner_dismissed') === '1';
-    } catch {
-      return false;
-    }
-  });
   const [remoteSettings, setRemoteSettings] = useState<RemoteSettings>({
-    defaultInferenceMode: 'PREFER_ON_DEVICE',
-    cloudModel: 'gemini-3.6-flash',
+    defaultInferenceMode: 'PREFER_IN_CLOUD',
+    cloudModel: FAST_CLOUD_MODEL,
     systemPromptStyle: 'concise_executive',
     loadedFromServer: false,
   });
 
+  // Workspace view & drawers
+  const [sourceTab, setSourceTab] = useState<SourceTabKey>('preview');
+  const [outputTab, setOutputTab] = useState<OutputTabKey>('safe_doc');
+  const [task, setTask] = useState<AnalysisTask>('risk_audit');
+  const [showRulesDrawer, setShowRulesDrawer] = useState(false);
+  const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
+  const [swUpdateReady, setSwUpdateReady] = useState(false);
+
+  // Export & AI risk check state
+  const [exportingSafeFile, setExportingSafeFile] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [aiDiscoveredEntities, setAiDiscoveredEntities] = useState<NanoDiscoveredEntity[]>([]);
-  const [scanningNano, setScanningNano] = useState(false);
-  const [nanoScanCompleted, setNanoScanCompleted] = useState(false);
-  const [nanoScanNotice, setNanoScanNotice] = useState<string | null>(null);
-  const [nanoScanTruncated, setNanoScanTruncated] = useState(false);
-  const [nanoScanTimedOut, setNanoScanTimedOut] = useState(false);
   const [extraFollowUpVault, setExtraFollowUpVault] = useState<VaultEntry[]>([]);
   const [streamingText, setStreamingText] = useState('');
   const [streamingAudit, setStreamingAudit] = useState<PartialStructuredAudit | null>(null);
@@ -148,20 +128,22 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
+  // Follow-up & saved history
   const [followUps, setFollowUps] = useState<FollowUpMessage[]>([]);
   const [followUpStreaming, setFollowUpStreaming] = useState('');
   const [followUpRunning, setFollowUpRunning] = useState(false);
-
-  const [showDebugModal, setShowDebugModal] = useState(false);
-  const [debugTokenInput, setDebugTokenInput] = useState(
-    () => (typeof localStorage !== 'undefined' ? localStorage.getItem('privaguard_appcheck_debug') || '' : '')
-  );
-
   const [history, setHistory] = useState<SavedAnalysis[]>([]);
   const [savingHistory, setSavingHistory] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
 
+  // Localhost App Check helper (never exposed on production)
+  const [showDebugModal, setShowDebugModal] = useState(false);
+  const [debugTokenInput, setDebugTokenInput] = useState(() =>
+    typeof localStorage !== 'undefined' ? localStorage.getItem('privaguard_appcheck_debug') || '' : ''
+  );
+
+  // Refs for cancellation, speculative Nano, RAF batching, and session disposal
   const abortRef = useRef<AbortController | null>(null);
   const nanoScanAbortRef = useRef<AbortController | null>(null);
   const nanoScannedTextRef = useRef<string | null>(null);
@@ -172,15 +154,18 @@ export default function App() {
   } | null>(null);
   const nanoSpeculativeSkipTextRef = useRef<string | null>(null);
   const runningRef = useRef(false);
-  const scanningNanoRef = useRef(false);
   runningRef.current = running;
-  scanningNanoRef.current = scanningNano;
   const rafRef = useRef<number | null>(null);
   const auditRafRef = useRef<number | null>(null);
-  const userSelectedModeRef = useRef(false);
   const documentSessionRef = useRef<DocumentSession | null>(null);
   const outputContainerRef = useRef<HTMLDivElement>(null);
   const historyModuleRef = useRef<typeof import('./services/historyStore') | null>(null);
+
+  const isOnDeviceMode = appMode === 'on_device' || !isOnline;
+  const effectiveInferenceMode: ModeKey = isOnDeviceMode ? 'ONLY_ON_DEVICE' : 'PREFER_IN_CLOUD';
+  const isLocalhost =
+    typeof window !== 'undefined' &&
+    (location.hostname === 'localhost' || location.hostname === '127.0.0.1');
 
   const replaceDocumentSession = useCallback((next: DocumentSession | null) => {
     if (documentSessionRef.current && documentSessionRef.current !== next) {
@@ -189,11 +174,6 @@ export default function App() {
     documentSessionRef.current = next;
     setDocumentSession(next);
   }, []);
-
-  const effectiveOnline = isOnline && !simulatedOffline;
-  const isLocalhost =
-    typeof window !== 'undefined' &&
-    (location.hostname === 'localhost' || location.hostname === '127.0.0.1');
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -215,20 +195,6 @@ export default function App() {
     return historyModuleRef.current;
   }, []);
 
-  const refreshRemoteConfig = useCallback(async () => {
-    const cfg = await loadRemoteSettings();
-    setRemoteSettings(cfg);
-    if (
-      !userSelectedModeRef.current &&
-      (cfg.defaultInferenceMode === 'PREFER_ON_DEVICE' ||
-        cfg.defaultInferenceMode === 'ONLY_ON_DEVICE' ||
-        cfg.defaultInferenceMode === 'PREFER_IN_CLOUD' ||
-        cfg.defaultInferenceMode === 'ONLY_IN_CLOUD')
-    ) {
-      setMode(cfg.defaultInferenceMode);
-    }
-  }, []);
-
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
@@ -238,21 +204,18 @@ export default function App() {
     window.addEventListener('privaguard:sw-updated', onSwUpdated);
 
     checkChromeNanoAvailability()
-      .then((status) => {
-        setNanoStatus(status);
-        setNanoChecked(true);
-      })
-      .catch(() => {
-        setNanoStatus('unavailable');
-        setNanoChecked(true);
-      });
-    refreshRemoteConfig();
+      .then((status) => setNanoStatus(status))
+      .catch(() => setNanoStatus('unavailable'));
+
+    // Silently load Remote Config style defaults (never overrides user's fast 2-mode switch)
+    loadRemoteSettings()
+      .then((cfg) => setRemoteSettings(cfg))
+      .catch(() => {});
 
     let unsubFirestore: (() => void) | null = null;
     let cancelled = false;
 
     const initIdleServices = () => {
-      // Pre-warm App Check token silently during idle so first cloud click skips 1-2s cold reCAPTCHA wait
       prewarmAppCheck();
       loadHistoryStore()
         .then((mod) => {
@@ -265,7 +228,7 @@ export default function App() {
             (err) => setFirestoreError(err.message)
           );
         })
-        .catch(() => { });
+        .catch(() => {});
     };
 
     const idleWin = window as unknown as {
@@ -274,7 +237,6 @@ export default function App() {
     };
     let idleId: number | null = null;
     let timerId: number | null = null;
-
     if (typeof idleWin.requestIdleCallback === 'function') {
       idleId = idleWin.requestIdleCallback(initIdleServices, { timeout: 1200 });
     } else {
@@ -298,108 +260,103 @@ export default function App() {
       window.removeEventListener('privaguard:sw-updated', onSwUpdated);
       unsubFirestore?.();
     };
-  }, [refreshRemoteConfig, loadHistoryStore]);
+  }, [loadHistoryStore]);
 
-  const manualTermsList = useMemo(
+  // Silent background Gemini Nano semantic discovery (zero manual button clutter)
+  useEffect(() => {
+    if (
+      nanoStatus !== 'available' ||
+      extractingFile ||
+      rawText.trim().length < 20 ||
+      nanoScannedTextRef.current === rawText ||
+      nanoSpeculativeSkipTextRef.current === rawText
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let controller: AbortController | null = null;
+    const targetText = rawText;
+    const timer = window.setTimeout(() => {
+      if (cancelled || runningRef.current || nanoScannedTextRef.current === targetText) {
+        return;
+      }
+
+      controller = new AbortController();
+      nanoScanAbortRef.current = controller;
+      const activeController = controller;
+
+      let scanPromise: Promise<NanoDiscoveryResult | null> | null = null;
+      scanPromise = (async () => {
+        try {
+          const regexOnly = redactLocally(targetText, [], categories);
+          const { discoverSemanticEntitiesWithNano, NANO_AUTO_SCAN_TIMEOUT_MS } = await import(
+            './services/nanoEntityDiscovery'
+          );
+          const localScan = await discoverSemanticEntitiesWithNano(targetText, {
+            alreadyMaskedByRegex: regexOnly.vault.map((v) => v.original),
+            timeoutMs: NANO_AUTO_SCAN_TIMEOUT_MS,
+            signal: activeController.signal,
+          });
+          if (activeController.signal.aborted || cancelled) return null;
+
+          const scanDone = !localScan.timedOut && localScan.usedNano;
+          nanoEntitiesRef.current = localScan.entities;
+          nanoScannedTextRef.current = scanDone ? targetText : null;
+          if (!scanDone) {
+            nanoSpeculativeSkipTextRef.current = targetText;
+          }
+          setAiDiscoveredEntities(localScan.entities);
+          return localScan;
+        } catch {
+          return null;
+        } finally {
+          if (nanoScanAbortRef.current === activeController) {
+            nanoScanAbortRef.current = null;
+          }
+          if (nanoSpeculativePromiseRef.current?.promise === scanPromise) {
+            nanoSpeculativePromiseRef.current = null;
+          }
+        }
+      })();
+
+      nanoSpeculativePromiseRef.current = { text: targetText, promise: scanPromise };
+    }, 450);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller?.abort();
+      if (nanoSpeculativePromiseRef.current?.text === targetText) {
+        nanoSpeculativePromiseRef.current = null;
+      }
+    };
+  }, [nanoStatus, rawText, categories, extractingFile]);
+
+  const nanoTaggedTerms = useMemo<TaggedSensitiveTerm[]>(
     () =>
-      customTerms
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-    [customTerms]
+      aiDiscoveredEntities.map((e) => ({
+        text: e.text,
+        source: 'nano',
+        category: e.type,
+      })),
+    [aiDiscoveredEntities]
   );
 
-  const handleAddManualTerm = useCallback((term: string) => {
-    const clean = term.trim().replace(/,/g, ' ');
-    if (clean.length < 2) return;
-    setCustomTerms((prev) => {
-      const existing = prev
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (existing.some((t) => t.toLowerCase() === clean.toLowerCase())) {
-        return prev;
-      }
-      return [...existing, clean].join(', ');
-    });
-  }, []);
-
-  const handleRemoveManualTerm = useCallback((term: string) => {
-    const target = term.toLowerCase();
-    setCustomTerms((prev) =>
-      prev
-        .split(',')
-        .map((s) => s.trim())
-        .filter((t) => t && t.toLowerCase() !== target)
-        .join(', ')
-    );
-  }, []);
-
-  const taggedTerms = useMemo<TaggedSensitiveTerm[]>(() => {
-    const manualTerms: TaggedSensitiveTerm[] = manualTermsList.map((text) => ({
-      text,
-      source: 'manual',
-      category: 'CUSTOM',
-    }));
-    const nanoTerms: TaggedSensitiveTerm[] = aiDiscoveredEntities.map((e) => ({
-      text: e.text,
-      source: 'nano',
-      category: e.type,
-    }));
-    return [...nanoTerms, ...manualTerms];
-  }, [manualTermsList, aiDiscoveredEntities]);
-
-  const extraTerms = useMemo(() => taggedTerms.map((t) => t.text), [taggedTerms]);
-
-  const handleWhitelistValue = useCallback((value: string) => {
-    const clean = value.trim();
-    if (!clean) return;
-    setIgnoredValues((prev) =>
-      prev.some((v) => v.toLowerCase() === clean.toLowerCase()) ? prev : [...prev, clean]
-    );
-  }, []);
-
-  const handleRestoreWhitelisted = useCallback((value: string) => {
-    const target = value.trim().toLowerCase();
-    setIgnoredValues((prev) => prev.filter((v) => v.toLowerCase() !== target));
-  }, []);
-
-  const handleAddManualBox = useCallback((box: ManualPdfBox) => {
-    setManualPdfBoxes((prev) => [...prev, box]);
-  }, []);
-
-  const handleRemoveManualBox = useCallback((id: string) => {
-    setManualPdfBoxes((prev) => prev.filter((b) => b.id !== id));
-  }, []);
+  const extraTerms = useMemo(() => nanoTaggedTerms.map((t) => t.text), [nanoTaggedTerms]);
 
   const contextAnalysis = useMemo(
     () =>
       analyzeWithContextGuard(deferredRawText, {
-        extraSensitiveTerms: taggedTerms,
+        extraSensitiveTerms: nanoTaggedTerms,
         enabledCategories: categories,
         smartContextGuard,
         ignoredValues,
       }),
-    [deferredRawText, taggedTerms, categories, smartContextGuard, ignoredValues]
+    [deferredRawText, nanoTaggedTerms, categories, smartContextGuard, ignoredValues]
   );
 
   const redaction = useMemo(() => contextAnalysisToRedaction(contextAnalysis), [contextAnalysis]);
-
-  const effectiveCloudModel = useMemo(
-    () => selectPreferredCloudModel(cloudModelPref, mode, remoteSettings.cloudModel),
-    [cloudModelPref, mode, remoteSettings.cloudModel]
-  );
-
-  const handleCloudModelPrefChange = useCallback((pref: CloudModelPreference) => {
-    setCloudModelPref(pref);
-    if (pref === 'gemini-3.6-flash' || pref === 'auto') {
-      clearCloudModelCooldown();
-    }
-  }, []);
-
-  const handleToggleSmartContextGuard = useCallback(() => {
-    setSmartContextGuard((prev) => !prev);
-  }, []);
 
   const combinedVault = useMemo(() => {
     if (extraFollowUpVault.length === 0) return redaction.vault;
@@ -465,6 +422,38 @@ export default function App() {
     setStreamingAudit(null);
   }, [cancelPendingStreamFrame]);
 
+  const handleWhitelistValue = useCallback((value: string) => {
+    const clean = value.trim();
+    if (!clean) return;
+    setIgnoredValues((prev) =>
+      prev.some((v) => v.toLowerCase() === clean.toLowerCase()) ? prev : [...prev, clean]
+    );
+  }, []);
+
+  const handleRestoreWhitelisted = useCallback((value: string) => {
+    const target = value.trim().toLowerCase();
+    setIgnoredValues((prev) => prev.filter((v) => v.toLowerCase() !== target));
+  }, []);
+
+  const handleAddManualBox = useCallback((box: ManualPdfBox) => {
+    setManualPdfBoxes((prev) => [...prev, box]);
+  }, []);
+
+  const handleRemoveManualBox = useCallback((id: string) => {
+    setManualPdfBoxes((prev) => prev.filter((b) => b.id !== id));
+  }, []);
+
+  const handleToggleCategory = useCallback((key: PiiCategory) => {
+    nanoScanAbortRef.current?.abort();
+    nanoScannedTextRef.current = null;
+    nanoSpeculativeSkipTextRef.current = null;
+    setCategories((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+
+  const handleToggleSmartContextGuard = useCallback(() => {
+    setSmartContextGuard((prev) => !prev);
+  }, []);
+
   const handleRawTextChange = useCallback((val: string) => {
     nanoScanAbortRef.current?.abort();
     nanoScannedTextRef.current = null;
@@ -475,11 +464,8 @@ export default function App() {
         setAiDiscoveredEntities(remaining);
       }
     }
-    setNanoScanCompleted(false);
-    setNanoScanNotice(null);
-    setNanoScanTruncated(false);
-    setNanoScanTimedOut(false);
     setRawText(val);
+    setExportNotice(null);
   }, []);
 
   const handleSelectSample = useCallback(
@@ -489,20 +475,14 @@ export default function App() {
       cancelPendingStreamFrame();
       nanoScannedTextRef.current = null;
       nanoEntitiesRef.current = [];
+      replaceDocumentSession(null);
       setRunning(false);
-      setScanningNano(false);
-      setNanoScanCompleted(false);
-      setNanoScanNotice(null);
-      setNanoScanTruncated(false);
-      setNanoScanTimedOut(false);
       setIsHistoricalView(false);
       setRawText(content);
       setFileMeta(null);
       setOriginalFile(null);
-      replaceDocumentSession(null);
       setIgnoredValues([]);
       setManualPdfBoxes([]);
-      setInputTab((tab) => (tab === 'preview' ? 'original' : tab));
       setAiDiscoveredEntities([]);
       setRunMetrics(null);
       setResult(null);
@@ -514,165 +494,10 @@ export default function App() {
       setErrorMsg(null);
       setSavedNotice(null);
       setExportNotice(null);
+      setOutputTab('safe_doc');
     },
     [cancelPendingStreamFrame, replaceDocumentSession]
   );
-
-  const handleToggleCategory = useCallback((key: PiiCategory) => {
-    nanoScanAbortRef.current?.abort();
-    nanoScannedTextRef.current = null;
-    nanoSpeculativeSkipTextRef.current = null;
-    setNanoScanCompleted(false);
-    setNanoScanNotice(null);
-    setNanoScanTruncated(false);
-    setNanoScanTimedOut(false);
-    setCategories((prev) => ({ ...prev, [key]: !prev[key] }));
-  }, []);
-
-  const handleQuickModeChange = useCallback((nextMode: ModeKey) => {
-    userSelectedModeRef.current = true;
-    setMode(nextMode);
-    if (nextMode !== 'ONLY_ON_DEVICE') {
-      setSimulatedOffline(false);
-    }
-  }, []);
-
-  const handleCancelNanoScan = useCallback(() => {
-    nanoScanAbortRef.current?.abort();
-    nanoScanAbortRef.current = null;
-    nanoSpeculativePromiseRef.current = null;
-    nanoSpeculativeSkipTextRef.current = rawText;
-    setScanningNano(false);
-    setNanoScanTruncated(false);
-    setNanoScanTimedOut(false);
-    setNanoScanNotice('Nano scan cancelled');
-  }, [rawText]);
-
-  // v7.5.0: Speculative background Gemini Nano pre-scan while the user inspects the document/preview.
-  // Eliminates the sequential Nano wait when clicking "Analyze safely" (0 ms cache hit or joins in-flight scan).
-  useEffect(() => {
-    if (
-      nanoStatus !== 'available' ||
-      extractingFile ||
-      rawText.trim().length < 20 ||
-      nanoScannedTextRef.current === rawText ||
-      nanoSpeculativeSkipTextRef.current === rawText
-    ) {
-      return;
-    }
-
-    let cancelled = false;
-    let controller: AbortController | null = null;
-    const targetText = rawText;
-    const timer = window.setTimeout(() => {
-      if (
-        cancelled ||
-        runningRef.current ||
-        scanningNanoRef.current ||
-        nanoScannedTextRef.current === targetText
-      ) {
-        return;
-      }
-
-      controller = new AbortController();
-      nanoScanAbortRef.current = controller;
-      const activeController = controller;
-
-      let scanPromise: Promise<NanoDiscoveryResult | null> | null = null;
-      scanPromise = (async () => {
-        try {
-          const regexOnly = redactLocally(targetText, [], categories);
-          const { discoverSemanticEntitiesWithNano, NANO_AUTO_SCAN_TIMEOUT_MS } = await import(
-            './services/nanoEntityDiscovery'
-          );
-          const localScan = await discoverSemanticEntitiesWithNano(targetText, {
-            alreadyMaskedByRegex: regexOnly.vault.map((v) => v.original),
-            timeoutMs: NANO_AUTO_SCAN_TIMEOUT_MS,
-            signal: activeController.signal,
-          });
-          if (activeController.signal.aborted || cancelled) return null;
-
-          const scanDone = !localScan.timedOut && localScan.usedNano;
-          nanoEntitiesRef.current = localScan.entities;
-          nanoScannedTextRef.current = scanDone ? targetText : null;
-          if (!scanDone) {
-            nanoSpeculativeSkipTextRef.current = targetText;
-          }
-          setNanoScanCompleted(scanDone);
-          setAiDiscoveredEntities(localScan.entities);
-          setNanoScanTruncated(localScan.truncated && localScan.scannedChars > 0);
-          setNanoScanTimedOut(localScan.timedOut);
-          setNanoScanNotice(formatNanoScanNotice(localScan));
-          return localScan;
-        } catch {
-          return null;
-        } finally {
-          if (nanoScanAbortRef.current === activeController) {
-            nanoScanAbortRef.current = null;
-          }
-          if (nanoSpeculativePromiseRef.current?.promise === scanPromise) {
-            nanoSpeculativePromiseRef.current = null;
-          }
-        }
-      })();
-
-      nanoSpeculativePromiseRef.current = { text: targetText, promise: scanPromise };
-    }, 450);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      controller?.abort();
-      if (nanoSpeculativePromiseRef.current?.text === targetText) {
-        nanoSpeculativePromiseRef.current = null;
-      }
-    };
-  }, [nanoStatus, rawText, categories, extractingFile]);
-
-  const handleScanNano = useCallback(async () => {
-    if (nanoStatus !== 'available' || !rawText.trim() || scanningNano) return;
-    nanoScanAbortRef.current?.abort();
-    const controller = new AbortController();
-    nanoScanAbortRef.current = controller;
-
-    setScanningNano(true);
-    setNanoScanNotice(null);
-    setNanoScanTruncated(false);
-    setNanoScanTimedOut(false);
-
-    try {
-      const regexOnly = redactLocally(rawText, [], categories);
-      const { discoverSemanticEntitiesWithNano, NANO_MANUAL_SCAN_TIMEOUT_MS } = await import(
-        './services/nanoEntityDiscovery'
-      );
-      const localScan = await discoverSemanticEntitiesWithNano(rawText, {
-        alreadyMaskedByRegex: regexOnly.vault.map((v) => v.original),
-        timeoutMs: NANO_MANUAL_SCAN_TIMEOUT_MS,
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted) return;
-
-      const discovered = localScan.entities;
-      nanoEntitiesRef.current = discovered;
-      const scanDone = !localScan.timedOut && localScan.usedNano;
-      nanoScannedTextRef.current = scanDone ? rawText : null;
-      setNanoScanCompleted(scanDone);
-      setAiDiscoveredEntities(discovered);
-      setNanoScanTruncated(localScan.truncated && localScan.scannedChars > 0);
-      setNanoScanTimedOut(localScan.timedOut);
-      setNanoScanNotice(formatNanoScanNotice(localScan));
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      setNanoScanTruncated(false);
-      setNanoScanTimedOut(false);
-      setNanoScanNotice('Nano unavailable for this scan · mark names manually');
-    } finally {
-      if (nanoScanAbortRef.current === controller) {
-        nanoScanAbortRef.current = null;
-        setScanningNano(false);
-      }
-    }
-  }, [nanoStatus, rawText, categories, scanningNano]);
 
   const processDocumentFile = useCallback(
     async (file: File) => {
@@ -682,11 +507,6 @@ export default function App() {
       nanoScannedTextRef.current = null;
       nanoEntitiesRef.current = [];
       setRunning(false);
-      setScanningNano(false);
-      setNanoScanCompleted(false);
-      setNanoScanNotice(null);
-      setNanoScanTruncated(false);
-      setNanoScanTimedOut(false);
       setIsHistoricalView(false);
       setExtractingFile(true);
       setErrorMsg(null);
@@ -709,7 +529,8 @@ export default function App() {
         setFollowUpStreaming('');
         setSavedNotice(null);
         setExportNotice(null);
-        setInputTab('preview');
+        setSourceTab('preview');
+        setOutputTab('safe_doc');
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : String(err));
       } finally {
@@ -739,9 +560,7 @@ export default function App() {
   const handleTextFileUpload = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
-      if (file) {
-        processDocumentFile(file);
-      }
+      if (file) processDocumentFile(file);
       e.target.value = '';
     },
     [processDocumentFile]
@@ -750,9 +569,7 @@ export default function App() {
   const handleImageUpload = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
-      if (file) {
-        processImageFile(file);
-      }
+      if (file) processImageFile(file);
       e.target.value = '';
     },
     [processImageFile]
@@ -760,8 +577,7 @@ export default function App() {
 
   const handleFileDrop = useCallback(
     (file: File) => {
-      const kind = classifyDroppedFile(file);
-      if (kind === 'image') {
+      if (classifyDroppedFile(file) === 'image') {
         processImageFile(file);
       } else {
         processDocumentFile(file);
@@ -770,12 +586,21 @@ export default function App() {
     [processDocumentFile, processImageFile]
   );
 
+  const handleClearFileMeta = useCallback(() => {
+    setFileMeta(null);
+    setOriginalFile(null);
+    replaceDocumentSession(null);
+    setIgnoredValues([]);
+    setManualPdfBoxes([]);
+  }, [replaceDocumentSession]);
+
   const handleRunPipeline = useCallback(async () => {
     if (!rawText.trim()) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
+    setOutputTab('ai_check');
     setRunning(true);
     setIsHistoricalView(false);
     setErrorMsg(null);
@@ -793,8 +618,6 @@ export default function App() {
     }
 
     try {
-      const effectiveMode: ModeKey = !effectiveOnline ? 'ONLY_ON_DEVICE' : mode;
-
       let discovered: NanoDiscoveredEntity[] = [];
       if (nanoStatus === 'available') {
         if (
@@ -803,7 +626,6 @@ export default function App() {
         ) {
           discovered = nanoEntitiesRef.current;
         } else if (nanoSpeculativePromiseRef.current?.text === rawText) {
-          // Join the already-running speculative background Nano scan instead of restarting it.
           const inFlight = nanoSpeculativePromiseRef.current.promise;
           const onUserAbort = () => nanoScanAbortRef.current?.abort();
           controller.signal.addEventListener('abort', onUserAbort, { once: true });
@@ -830,33 +652,24 @@ export default function App() {
           nanoEntitiesRef.current = discovered;
           const scanDone = !localScan.timedOut && localScan.usedNano;
           nanoScannedTextRef.current = scanDone ? rawText : null;
-          setNanoScanCompleted(scanDone);
           setAiDiscoveredEntities(discovered);
-          setNanoScanTruncated(localScan.truncated && localScan.scannedChars > 0);
-          setNanoScanTimedOut(localScan.timedOut);
-          setNanoScanNotice(formatNanoScanNotice(localScan));
         }
       }
 
-      const canReuseMemoizedRedaction =
+      const canReuseMemoized =
         rawText === deferredRawText &&
         discovered.length === aiDiscoveredEntities.length &&
         discovered.every((d, idx) => d.text === aiDiscoveredEntities[idx]?.text);
 
       let finalRedaction = redaction;
-      if (!canReuseMemoizedRedaction) {
-        const manualTerms: TaggedSensitiveTerm[] = customTerms
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .map((text) => ({ text, source: 'manual', category: 'CUSTOM' }));
+      if (!canReuseMemoized) {
         const nanoTerms: TaggedSensitiveTerm[] = discovered.map((e) => ({
           text: e.text,
           source: 'nano',
           category: e.type,
         }));
         const finalContext = analyzeWithContextGuard(rawText, {
-          extraSensitiveTerms: [...nanoTerms, ...manualTerms],
+          extraSensitiveTerms: nanoTerms,
           enabledCategories: categories,
           smartContextGuard,
           ignoredValues,
@@ -865,12 +678,13 @@ export default function App() {
       }
 
       const prompt = buildTaskPrompt(finalRedaction.redactedText, task, Boolean(attachedImage));
-      const useStructuredAudit = task === 'risk_audit' && effectiveMode !== 'ONLY_ON_DEVICE';
+      const useStructuredAudit = task === 'risk_audit' && !isOnDeviceMode;
 
+      // Always route Hybrid mode straight to the fastest reliable model (zero 500 stalls)
       const aiRes = await generateHybridStream(
         prompt,
-        effectiveMode,
-        effectiveCloudModel,
+        effectiveInferenceMode,
+        FAST_CLOUD_MODEL,
         attachedImage,
         (partial) => {
           if (!controller.signal.aborted) scheduleStreamUpdate(setStreamingText, partial);
@@ -881,8 +695,8 @@ export default function App() {
         nanoStatus === 'available',
         useStructuredAudit
           ? (partialAudit) => {
-              if (!controller.signal.aborted) scheduleAuditUpdate(partialAudit);
-            }
+            if (!controller.signal.aborted) scheduleAuditUpdate(partialAudit);
+          }
           : undefined
       );
 
@@ -895,13 +709,13 @@ export default function App() {
         const isLocalOnlyRun =
           aiRes.inferenceSource === 'ON_DEVICE' ||
           Boolean(aiRes.nanoUnavailable || aiRes.wasMockEcho) ||
-          effectiveMode === 'ONLY_ON_DEVICE';
+          isOnDeviceMode;
         const bytesSentToCloud = isLocalOnlyRun ? 0 : promptBytes + imgBytes;
         const rawPiiBytesSent = isLocalOnlyRun
           ? 0
           : computeRawPiiBytes(
-            findLeakedOriginals(finalRedaction.redactedText, finalRedaction.vault)
-          );
+              findLeakedOriginals(finalRedaction.redactedText, finalRedaction.vault)
+            );
 
         cancelPendingStreamFrame();
         setStreamingAudit(null);
@@ -934,16 +748,14 @@ export default function App() {
     deferredRawText,
     aiDiscoveredEntities,
     redaction,
-    effectiveOnline,
-    mode,
     nanoStatus,
-    customTerms,
     categories,
     smartContextGuard,
     ignoredValues,
     task,
     attachedImage,
-    effectiveCloudModel,
+    isOnDeviceMode,
+    effectiveInferenceMode,
     remoteSettings.systemPromptStyle,
     cancelPendingStreamFrame,
     scheduleStreamUpdate,
@@ -955,10 +767,10 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
         if (!running && rawText.trim()) {
-          handleRunPipeline();
+          void handleRunPipeline();
         }
-      } else if (e.key === 'Escape') {
-        if (showDebugModal) setShowDebugModal(false);
+      } else if (e.key === 'Escape' && showDebugModal) {
+        setShowDebugModal(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -967,7 +779,9 @@ export default function App() {
 
   const handleSendFollowUp = useCallback(
     async (rawQuestion: string) => {
-      if (!result || isHistoricalView || result.nanoUnavailable || result.wasMockEcho || !rawQuestion.trim()) return;
+      if (!result || isHistoricalView || result.nanoUnavailable || result.wasMockEcho || !rawQuestion.trim()) {
+        return;
+      }
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -977,16 +791,15 @@ export default function App() {
       setErrorMsg(null);
 
       try {
-        let mergedTerms: TaggedSensitiveTerm[] = taggedTerms;
+        let mergedTerms: TaggedSensitiveTerm[] = nanoTaggedTerms;
         if (nanoStatus === 'available' && rawQuestion.trim()) {
           try {
-            const regexOnly = redactLocally(rawQuestion, taggedTerms, categories, combinedVault);
+            const regexOnly = redactLocally(rawQuestion, nanoTaggedTerms, categories, combinedVault);
             const {
               discoverSemanticEntitiesWithNano,
               hasLikelySemanticEntities,
               NANO_FOLLOWUP_SCAN_TIMEOUT_MS,
             } = await import('./services/nanoEntityDiscovery');
-            // Skip blocking Nano scan on generic follow-up questions with no unmasked proper nouns (< 1ms shield!)
             if (hasLikelySemanticEntities(regexOnly.redactedText)) {
               const localScan = await discoverSemanticEntitiesWithNano(rawQuestion, {
                 alreadyMaskedByRegex: regexOnly.vault.map((v) => v.original),
@@ -995,16 +808,18 @@ export default function App() {
               });
               if (controller.signal.aborted) return;
               if (localScan.entities.length > 0) {
-                const followUpNanoTerms: TaggedSensitiveTerm[] = localScan.entities.map((e) => ({
-                  text: e.text,
-                  source: 'nano',
-                  category: e.type,
-                }));
-                mergedTerms = [...followUpNanoTerms, ...taggedTerms];
+                mergedTerms = [
+                  ...localScan.entities.map((e) => ({
+                    text: e.text,
+                    source: 'nano' as const,
+                    category: e.type,
+                  })),
+                  ...nanoTaggedTerms,
+                ];
               }
             }
           } catch {
-            // Non-blocking fallback to regex + existing terms on Nano error/timeout
+            // Non-blocking fallback
           }
         }
 
@@ -1016,21 +831,15 @@ export default function App() {
         }
         const redactedQ = followUpRedaction.redactedText;
 
-        const userMsg: FollowUpMessage = {
-          id: `u-${Date.now()}`,
-          role: 'user',
-          text: redactedQ,
-        };
-        setFollowUps((prev) => [...prev, userMsg]);
+        setFollowUps((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: redactedQ }]);
 
-        const effectiveMode: ModeKey = !effectiveOnline ? 'ONLY_ON_DEVICE' : mode;
         const aiRes = await generateFollowUpStream(
           runMetrics?.sentPayloadText ?? redaction.redactedText,
           result.text,
           followUps,
           redactedQ,
-          effectiveMode,
-          effectiveCloudModel,
+          effectiveInferenceMode,
+          FAST_CLOUD_MODEL,
           remoteSettings.systemPromptStyle,
           (partial) => {
             if (!controller.signal.aborted) scheduleStreamUpdate(setFollowUpStreaming, partial);
@@ -1044,7 +853,7 @@ export default function App() {
           if (aiRes.nanoUnavailable || aiRes.wasMockEcho) {
             setFollowUpStreaming('');
             setErrorMsg(
-              "Local Gemini Nano isn't downloaded in this browser yet. Switch to Fast Cloud to ask follow-up questions."
+              'On-device Gemini Nano is not downloaded in this browser. Switch to Hybrid to ask follow-up questions.'
             );
             return;
           }
@@ -1076,125 +885,18 @@ export default function App() {
       result,
       isHistoricalView,
       nanoStatus,
-      taggedTerms,
+      nanoTaggedTerms,
       categories,
       combinedVault,
       followUps,
-      effectiveOnline,
-      mode,
       runMetrics?.sentPayloadText,
       redaction.redactedText,
-      effectiveCloudModel,
+      effectiveInferenceMode,
       remoteSettings.systemPromptStyle,
       cancelPendingStreamFrame,
       scheduleStreamUpdate,
     ]
   );
-
-  const handleCopyReport = useCallback(async () => {
-    if (!displayedMarkdown || result?.nanoUnavailable || result?.wasMockEcho) return;
-    await navigator.clipboard.writeText(displayedMarkdown);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  }, [displayedMarkdown, result?.nanoUnavailable, result?.wasMockEcho]);
-
-  const handleRetryPrimaryModel = useCallback(() => {
-    clearCloudModelCooldown();
-    setCloudModelPref('gemini-3.6-flash');
-    void handleRunPipeline();
-  }, [handleRunPipeline]);
-
-  const handleSaveToFirestore = useCallback(async () => {
-    if (!result || isHistoricalView || result.nanoUnavailable || result.wasMockEcho) return;
-    setSavingHistory(true);
-    setSavedNotice(null);
-    try {
-      const mod = await loadHistoryStore();
-      const payload = mod.sanitizeAnalysisPayload({
-        task,
-        inferenceSource: result.inferenceSource,
-        modelUsed: result.modelUsed,
-        latencyMs: result.latencyMs,
-        ttftMs: result.ttftMs ?? result.latencyMs,
-        piiCount: runMetrics?.sentVaultCount ?? combinedVault.length,
-        bytesShielded: runMetrics?.sentBytesShielded ?? redaction.bytesShielded,
-        redactedPreview: (runMetrics?.sentPayloadText ?? redaction.redactedText).slice(0, 180),
-        analysisText: result.text,
-      });
-      await mod.saveAnonymizedAnalysis(payload);
-      setSavedNotice('Saved safely without personal details.');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingHistory(false);
-    }
-  }, [result, isHistoricalView, task, runMetrics, combinedVault.length, redaction, loadHistoryStore]);
-
-  const handleSelectHistory = useCallback(
-    (item: SavedAnalysis) => {
-      abortRef.current?.abort();
-      cancelPendingStreamFrame();
-      setRunning(false);
-      setFollowUpRunning(false);
-      setIsHistoricalView(true);
-      setRehydrate(false);
-      setSavedNotice(null);
-      setErrorMsg(null);
-      setResult({
-        text: item.analysisText,
-        inferenceSource: item.inferenceSource === 'ON_DEVICE' ? 'ON_DEVICE' : 'IN_CLOUD',
-        latencyMs: item.latencyMs,
-        ttftMs: item.ttftMs || item.latencyMs,
-        modelUsed: item.modelUsed,
-      });
-      setRunMetrics(null);
-      setFollowUps([]);
-      setFollowUpStreaming('');
-      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-        requestAnimationFrame(() => {
-          outputContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        });
-      }
-    },
-    [cancelPendingStreamFrame]
-  );
-
-  const handleDeleteHistory = useCallback(
-    (id: string) => {
-      loadHistoryStore()
-        .then((mod) => mod.deleteSavedAnalysis(id))
-        .catch(() => { });
-    },
-    [loadHistoryStore]
-  );
-
-  function saveLocalDebugToken() {
-    const trimmed = debugTokenInput.trim();
-    if (trimmed) {
-      localStorage.setItem('privaguard_appcheck_debug', trimmed);
-    } else {
-      localStorage.removeItem('privaguard_appcheck_debug');
-    }
-    window.location.reload();
-  }
-
-  const handleDismissNanoBanner = useCallback(() => {
-    setNanoBannerDismissed(true);
-    try {
-      localStorage.setItem('privaguard_nano_banner_dismissed', '1');
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
-
-  const handleClearFileMeta = useCallback(() => {
-    setFileMeta(null);
-    setOriginalFile(null);
-    replaceDocumentSession(null);
-    setIgnoredValues([]);
-    setManualPdfBoxes([]);
-    setInputTab((tab) => (tab === 'preview' ? 'original' : tab));
-  }, [replaceDocumentSession]);
 
   const handleExportSafeDocument = useCallback(
     async (format: SafeDocumentExportFormat) => {
@@ -1209,7 +911,7 @@ export default function App() {
             ? documentSessionRef.current
             : null;
         const redacted = await exportSanitizedDocumentAs(rawText, originalFile, format, {
-          extraSensitiveTerms: taggedTerms,
+          extraSensitiveTerms: nanoTaggedTerms,
           enabledCategories: categories,
           smartContextGuard,
           ignoredValues,
@@ -1238,14 +940,88 @@ export default function App() {
       rawText,
       originalFile,
       exportingSafeFile,
-      taggedTerms,
+      nanoTaggedTerms,
       categories,
       smartContextGuard,
       ignoredValues,
       manualPdfBoxes,
     ]
   );
-  const handleOpenTechDrawer = useCallback(() => setShowTechDrawer(true), []);
+
+  const handleCopyReport = useCallback(async () => {
+    if (!displayedMarkdown || result?.nanoUnavailable || result?.wasMockEcho) return;
+    await navigator.clipboard.writeText(displayedMarkdown);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  }, [displayedMarkdown, result?.nanoUnavailable, result?.wasMockEcho]);
+
+  const handleSaveToFirestore = useCallback(async () => {
+    if (!result || isHistoricalView || result.nanoUnavailable || result.wasMockEcho) return;
+    setSavingHistory(true);
+    setSavedNotice(null);
+    try {
+      const mod = await loadHistoryStore();
+      const payload = mod.sanitizeAnalysisPayload({
+        task,
+        inferenceSource: result.inferenceSource,
+        modelUsed: result.modelUsed,
+        latencyMs: result.latencyMs,
+        ttftMs: result.ttftMs ?? result.latencyMs,
+        piiCount: runMetrics?.sentVaultCount ?? combinedVault.length,
+        bytesShielded: runMetrics?.sentBytesShielded ?? redaction.bytesShielded,
+        redactedPreview: (runMetrics?.sentPayloadText ?? redaction.redactedText).slice(0, 180),
+        analysisText: result.text,
+      });
+      await mod.saveAnonymizedAnalysis(payload);
+      setSavedNotice('Saved anonymized snapshot without private values.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingHistory(false);
+    }
+  }, [result, isHistoricalView, task, runMetrics, combinedVault.length, redaction, loadHistoryStore]);
+
+  const handleSelectHistory = useCallback(
+    (item: SavedAnalysis) => {
+      abortRef.current?.abort();
+      cancelPendingStreamFrame();
+      setRunning(false);
+      setFollowUpRunning(false);
+      setIsHistoricalView(true);
+      setRehydrate(false);
+      setSavedNotice(null);
+      setErrorMsg(null);
+      setOutputTab('ai_check');
+      setResult({
+        text: item.analysisText,
+        inferenceSource: item.inferenceSource === 'ON_DEVICE' ? 'ON_DEVICE' : 'IN_CLOUD',
+        latencyMs: item.latencyMs,
+        ttftMs: item.ttftMs || item.latencyMs,
+        modelUsed: item.modelUsed,
+      });
+      setRunMetrics(null);
+      setFollowUps([]);
+      setFollowUpStreaming('');
+    },
+    [cancelPendingStreamFrame]
+  );
+
+  const handleDeleteHistory = useCallback(
+    (id: string) => {
+      loadHistoryStore()
+        .then((mod) => mod.deleteSavedAnalysis(id))
+        .catch(() => {});
+    },
+    [loadHistoryStore]
+  );
+
+  function saveLocalDebugToken() {
+    const trimmed = debugTokenInput.trim();
+    if (trimmed) localStorage.setItem('privaguard_appcheck_debug', trimmed);
+    else localStorage.removeItem('privaguard_appcheck_debug');
+    window.location.reload();
+  }
+
   const handleOpenImageRedactor = useCallback(() => setShowImageRedactor(true), []);
   const handleRemoveImage = useCallback(() => {
     setAttachedImage(null);
@@ -1254,10 +1030,7 @@ export default function App() {
   const handleToggleRehydrate = useCallback(() => {
     if (!isHistoricalView) setRehydrate((r) => !r);
   }, [isHistoricalView]);
-  const handleSwitchToFastCloud = useCallback(
-    () => handleQuickModeChange('PREFER_IN_CLOUD'),
-    [handleQuickModeChange]
-  );
+  const handleSwitchToHybrid = useCallback(() => setAppMode('hybrid'), []);
 
   return (
     <div className="flex min-h-screen flex-col overflow-x-clip bg-[var(--n-bg)] text-[var(--n-text)] lg:h-screen lg:overflow-hidden">
@@ -1267,68 +1040,90 @@ export default function App() {
       >
         Skip to main content
       </a>
-      {/* Ultra-clean 48px Notion Topbar */}
+
+      {/* Clean 48px Product Topbar: Brand · 2-Mode Switch (Hybrid | On-Device) · Rules · History · Theme */}
       <header className="sticky top-0 z-20 h-12 shrink-0 border-b border-[var(--n-border)] bg-[var(--n-bg)]">
-        <div className="mx-auto flex h-full max-w-[1680px] items-center justify-between px-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-2">
+        <div className="mx-auto flex h-full max-w-[1680px] items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
             <ShieldCheck className="h-[18px] w-[18px] shrink-0 text-[var(--n-accent)]" />
             <h1 className="text-[14.5px] font-semibold tracking-tight text-[var(--n-text)]">
               PrivaGuard
             </h1>
-            {nanoStatus === 'available' && (
-              <span className="hidden items-center gap-1 rounded bg-[var(--n-accent-soft)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--n-accent)] sm:inline-flex">
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--n-accent)]" />
-                Gemini Nano
-              </span>
-            )}
+            <span className="hidden rounded-full bg-[var(--n-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--n-muted)] md:inline-flex">
+              {isOnDeviceMode ? '0 B network' : '0 B raw PII to cloud'}
+            </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1.5">
             {swUpdateReady && (
               <button
                 type="button"
                 onClick={() => window.location.reload()}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--n-accent-border)] bg-[var(--n-accent-soft)] px-2 py-1 text-[11.5px] font-medium text-[var(--n-accent)] transition hover:opacity-90"
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--n-accent-border)] bg-[var(--n-accent-soft)] px-2 py-1 text-[11.5px] font-medium text-[var(--n-accent)]"
               >
                 <RefreshCw className="h-3 w-3" />
-                Update ready · Reload
+                Reload
               </button>
             )}
-            {/* Quiet Status Dot (click to toggle offline simulation) */}
+
+            {/* Clean 2-Mode Switch: Always chooses the fastest optimal path automatically */}
+            <div
+              role="group"
+              aria-label="Privacy mode"
+              className="inline-flex items-center rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] p-0.5"
+            >
+              <button
+                type="button"
+                disabled={running || !isOnline}
+                aria-pressed={!isOnDeviceMode}
+                onClick={() => setAppMode('hybrid')}
+                title="Fastest optimal Hybrid AI: local redaction + on-device Nano + Gemini Cloud on masked tokens (0 B raw PII)"
+                className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[12px] font-medium transition disabled:opacity-45 ${
+                  !isOnDeviceMode
+                    ? 'bg-[var(--n-bg)] text-[var(--n-text)] shadow-2xs ring-1 ring-[var(--n-border)]'
+                    : 'text-[var(--n-muted)] hover:text-[var(--n-text)]'
+                }`}
+              >
+                <Cloud className="h-3 w-3 text-[var(--n-accent)]" />
+                Hybrid
+              </button>
+              <button
+                type="button"
+                disabled={running}
+                aria-pressed={isOnDeviceMode}
+                onClick={() => setAppMode('on_device')}
+                title="100% air-gapped local device processing (0 B network traffic)"
+                className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[12px] font-medium transition disabled:opacity-45 ${
+                  isOnDeviceMode
+                    ? 'bg-[var(--n-bg)] text-[var(--n-text)] shadow-2xs ring-1 ring-[var(--n-border)]'
+                    : 'text-[var(--n-muted)] hover:text-[var(--n-text)]'
+                }`}
+              >
+                <Cpu className="h-3 w-3 text-[var(--n-accent)]" />
+                On-Device
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={() => setSimulatedOffline((v) => !v)}
-              title="Click to simulate offline on-device mode"
-              aria-label={
-                simulatedOffline || !effectiveOnline
-                  ? 'Offline on-device mode (click to switch)'
-                  : nanoStatus === 'available'
-                    ? 'Hybrid mode (click to simulate offline)'
-                    : 'Cloud mode (click to simulate offline)'
-              }
-              className="inline-flex items-center gap-2 rounded-md px-2.5 py-1 text-[12.5px] text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
+              onClick={() => setShowRulesDrawer(true)}
+              aria-label={`Protection rules and local vault (${redaction.vault.length} hidden)`}
+              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] font-medium text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
             >
-              <span
-                className={`h-2 w-2 rounded-full ${effectiveOnline ? 'bg-[var(--n-accent)]' : 'bg-[var(--n-warn)]'
-                  }`}
-              />
-              <span className="hidden sm:inline">
-                {simulatedOffline
-                  ? 'Offline · On-device'
-                  : effectiveOnline
-                    ? nanoStatus === 'available'
-                      ? 'Hybrid'
-                      : 'Cloud'
-                    : 'Offline · On-device'}
-              </span>
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Rules</span>
+              {redaction.vault.length > 0 && (
+                <span className="rounded bg-[var(--n-accent-soft)] px-1.5 py-0.2 font-mono text-[11px] tabular-nums text-[var(--n-accent)]">
+                  {redaction.vault.length}
+                </span>
+              )}
             </button>
 
-            {/* Saved Reports Slide-Over Trigger */}
             <button
               type="button"
               onClick={() => setShowHistoryDrawer(true)}
-              aria-label={`Saved reports (${history.length})`}
-              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
+              aria-label={`Saved snapshots (${history.length})`}
+              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] font-medium text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
             >
               <History className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">History</span>
@@ -1339,18 +1134,6 @@ export default function App() {
               )}
             </button>
 
-            {/* Settings Slide-Over Trigger */}
-            <button
-              type="button"
-              onClick={() => setShowTechDrawer(true)}
-              aria-label="Privacy and settings"
-              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-medium text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
-            >
-              <Settings className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Settings</span>
-            </button>
-
-            {/* Subtle Light / Dark Mode Toggle */}
             <button
               type="button"
               onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
@@ -1364,35 +1147,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Dismissible Notion Banner when On-Device Nano is Unavailable */}
-      {nanoChecked && nanoStatus !== 'available' && !nanoBannerDismissed && (
-        <div
-          role="status"
-          className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--n-border)] bg-[var(--n-surface)] px-4 py-1.5 text-[12px] text-[var(--n-muted)] sm:px-6"
-        >
-          <p className="min-w-0 truncate sm:whitespace-normal">
-            On-device model unavailable — running Cloud with masked tokens only ·{' '}
-            <a
-              href="https://developer.chrome.com/docs/ai/built-in"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-medium text-[var(--n-text)] underline underline-offset-2 hover:text-[var(--n-accent)]"
-            >
-              How to enable Gemini Nano
-            </a>
-          </p>
-          <button
-            type="button"
-            onClick={handleDismissNanoBanner}
-            aria-label="Dismiss Gemini Nano availability notice"
-            className="shrink-0 rounded p-0.5 text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Notion Split-View Workspace */}
+      {/* Side-by-Side Workspace: Source (Left) -> Instant Safe Output (Right) */}
       <main id="main-content" className="min-h-0 flex-1">
         <div className="mx-auto grid max-w-[1680px] grid-cols-1 lg:h-full lg:grid-cols-2">
           <DocumentInputPanel
@@ -1407,50 +1162,43 @@ export default function App() {
             onClearFileMeta={handleClearFileMeta}
             originalFile={originalFile}
             documentSession={documentSession}
-            inputTab={inputTab}
-            onInputTabChange={setInputTab}
+            sourceTab={sourceTab}
+            onSourceTabChange={setSourceTab}
             redaction={redaction}
-            vaultLookup={vaultLookup}
-            leakCheck={leakCheck}
-            outgoingPrompt={outgoingPrompt}
             smartContextGuard={smartContextGuard}
             onToggleSmartContextGuard={handleToggleSmartContextGuard}
             contextGuardSummary={contextAnalysis.summaryLabel}
             keptSafeCount={contextAnalysis.keptSafeByContext.length}
-            manualTerms={manualTermsList}
-            onAddManualTerm={handleAddManualTerm}
-            onRemoveManualTerm={handleRemoveManualTerm}
             ignoredValues={ignoredValues}
             onWhitelistValue={handleWhitelistValue}
             onRestoreWhitelisted={handleRestoreWhitelisted}
             manualPdfBoxes={manualPdfBoxes}
             onAddManualBox={handleAddManualBox}
             onRemoveManualBox={handleRemoveManualBox}
-            nanoStatus={nanoChecked ? nanoStatus : 'checking'}
-            scanningNano={scanningNano}
-            nanoScanCompleted={nanoScanCompleted}
-            nanoScanNotice={nanoScanNotice}
-            nanoScanTruncated={nanoScanTruncated}
-            nanoScanTimedOut={nanoScanTimedOut}
-            onScanNano={handleScanNano}
-            onCancelNanoScan={handleCancelNanoScan}
-            onOpenNanoGuide={handleOpenTechDrawer}
             attachedImage={attachedImage}
             imageMaskCount={imageMaskCount}
             onOpenImageRedactor={handleOpenImageRedactor}
             onRemoveImage={handleRemoveImage}
-            task={task}
-            onTaskChange={setTask}
-            mode={mode}
-            simulatedOffline={simulatedOffline}
-            onQuickModeChange={handleQuickModeChange}
-            running={running}
-            onRunPipeline={handleRunPipeline}
-            onStop={handleStop}
           />
 
           <div ref={outputContainerRef} className="flex min-w-0 flex-col lg:h-full lg:min-h-0">
             <AnalysisOutputPanel
+              outputTab={outputTab}
+              onOutputTabChange={setOutputTab}
+              rawText={rawText}
+              originalFile={originalFile}
+              documentSession={documentSession}
+              redaction={redaction}
+              leakCheck={leakCheck}
+              ignoredValues={ignoredValues}
+              manualPdfBoxes={manualPdfBoxes}
+              onWhitelistValue={handleWhitelistValue}
+              onRestoreWhitelisted={handleRestoreWhitelisted}
+              outgoingPrompt={outgoingPrompt}
+              task={task}
+              onTaskChange={setTask}
+              isOnDeviceMode={isOnDeviceMode}
+              nanoFoundCount={redaction.sourceCounts.nano}
               result={result}
               streamingAudit={streamingAudit}
               runMetrics={runMetrics}
@@ -1460,8 +1208,6 @@ export default function App() {
               errorMsg={errorMsg}
               vault={combinedVault}
               vaultLookup={vaultLookup}
-              bytesShielded={redaction.bytesShielded}
-              shieldTimeMs={redaction.shieldTimeMs}
               rehydrate={rehydrate}
               onToggleRehydrate={handleToggleRehydrate}
               savingHistory={savingHistory}
@@ -1469,13 +1215,12 @@ export default function App() {
               onSaveToFirestore={handleSaveToFirestore}
               copied={copied}
               onCopyReport={handleCopyReport}
-              originalFile={originalFile}
               exportingSafeFile={exportingSafeFile}
               exportNotice={exportNotice}
               onExportSafeDocument={handleExportSafeDocument}
-              onRetryPrimaryModel={handleRetryPrimaryModel}
-              onQuickStart={handleRunPipeline}
-              onSwitchToFastCloud={handleSwitchToFastCloud}
+              onRunPipeline={handleRunPipeline}
+              onStop={handleStop}
+              onSwitchToHybrid={handleSwitchToHybrid}
               followUps={followUps}
               followUpStreaming={followUpStreaming}
               followUpRunning={followUpRunning}
@@ -1485,7 +1230,6 @@ export default function App() {
         </div>
       </main>
 
-      {/* Slide-Over Saved Reports Drawer */}
       {showHistoryDrawer && (
         <Suspense fallback={null}>
           <HistoryDrawer
@@ -1498,33 +1242,24 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Slide-Over Privacy & Technical Settings */}
-      {showTechDrawer && (
+      {showRulesDrawer && (
         <Suspense fallback={null}>
-          <TechDrawer
-            mode={mode}
-            onModeChange={handleQuickModeChange}
-            cloudModelPref={cloudModelPref}
-            onCloudModelPrefChange={handleCloudModelPrefChange}
-            simulatedOffline={simulatedOffline}
-            onToggleSimulatedOffline={() => setSimulatedOffline((v) => !v)}
-            nanoStatus={nanoStatus}
-            isLocalhost={isLocalhost}
-            onOpenDebugModal={() => setShowDebugModal(true)}
-            remoteSettings={remoteSettings}
-            onRefreshRemoteConfig={refreshRemoteConfig}
+          <ProtectionDrawer
             categories={categories}
             onToggleCategory={handleToggleCategory}
-            customTerms={customTerms}
-            onCustomTermsChange={setCustomTerms}
+            smartContextGuard={smartContextGuard}
+            onToggleSmartContextGuard={handleToggleSmartContextGuard}
             redaction={redaction}
-            lastResult={result}
-            onClose={() => setShowTechDrawer(false)}
+            ignoredValues={ignoredValues}
+            onWhitelistValue={handleWhitelistValue}
+            onRestoreWhitelisted={handleRestoreWhitelisted}
+            isLocalhost={isLocalhost}
+            onOpenDebugModal={() => setShowDebugModal(true)}
+            onClose={() => setShowRulesDrawer(false)}
           />
         </Suspense>
       )}
 
-      {/* Lazy-loaded Image Redactor Modal */}
       {showImageRedactor && attachedImage && (
         <Suspense fallback={null}>
           <ImageRedactorModal
@@ -1541,7 +1276,6 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Localhost App Check Debug Token Helper Modal */}
       {showDebugModal && (
         <div
           role="dialog"
@@ -1564,10 +1298,6 @@ export default function App() {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <p className="mb-3 text-[13px] leading-relaxed text-[var(--n-muted)]">
-              App Check is enforced on Firebase AI Logic. Local testing on <code>localhost</code>{' '}
-              needs a debug token from Firebase Console. Production Hosting works automatically.
-            </p>
             <input
               id="appcheck-debug-token"
               name="appcheckDebugToken"
@@ -1578,7 +1308,7 @@ export default function App() {
               value={debugTokenInput}
               onChange={(e) => setDebugTokenInput(e.target.value)}
               placeholder="Paste UUID debug token (leave empty to clear)…"
-              className="mb-3 w-full rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] px-3 py-2 font-mono text-[12.5px] text-[var(--n-text)] focus:border-[var(--n-accent)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--n-accent)]"
+              className="mb-3 w-full rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] px-3 py-2 font-mono text-[12.5px] text-[var(--n-text)] focus:border-[var(--n-accent)] focus:outline-none"
             />
             <div className="flex justify-end gap-2">
               <button

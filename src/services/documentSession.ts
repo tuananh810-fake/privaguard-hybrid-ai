@@ -27,6 +27,21 @@ export interface SharedPdfDocumentProxy {
   getPage: (pageNum: number) => Promise<SharedPdfPageProxy>;
 }
 
+export interface CachedPdfPreviewPage {
+  pageNum: number;
+  dataUrl: string;
+  isObjectUrl: boolean;
+  width: number;
+  height: number;
+  items: PdfTextSpanItem[];
+  toPercentRect: (x: number, y: number, w: number, h: number) => {
+    xPct: number;
+    yPct: number;
+    wPct: number;
+    hPct: number;
+  };
+}
+
 export interface PdfCachedSession {
   pdfProxy: SharedPdfDocumentProxy;
   loadingTask: { destroy: () => Promise<void> };
@@ -37,6 +52,10 @@ export interface PdfCachedSession {
   pageTexts: string[];
   pageItems: PdfTextSpanItem[][];
   fullText: string;
+  /** Shared rendered page images (blob: URLs) reused by both Source & Safe Document panes (0 duplicate renders!). */
+  renderedPages: Map<number, CachedPdfPreviewPage>;
+  /** Deduplicates concurrent page render requests across dual panes. */
+  inFlightRenders: Map<number, Promise<CachedPdfPreviewPage | null>>;
 }
 
 export interface DocxCachedSession {
@@ -125,6 +144,9 @@ export async function openDocumentSession(file: File): Promise<DocumentSession> 
         ? ` (trimmed at page ${MAX_PDF_PAGES} of ${totalPages})`
         : '';
 
+    const renderedPages = new Map<number, CachedPdfPreviewPage>();
+    const inFlightRenders = new Map<number, Promise<CachedPdfPreviewPage | null>>();
+
     let disposed = false;
     return {
       id,
@@ -141,10 +163,23 @@ export async function openDocumentSession(file: File): Promise<DocumentSession> 
         pageTexts,
         pageItems,
         fullText,
+        renderedPages,
+        inFlightRenders,
       },
       dispose: () => {
         if (disposed) return;
         disposed = true;
+        for (const page of renderedPages.values()) {
+          if (page.isObjectUrl) {
+            try {
+              URL.revokeObjectURL(page.dataUrl);
+            } catch {
+              // ignore revoke errors
+            }
+          }
+        }
+        renderedPages.clear();
+        inFlightRenders.clear();
         loadingTask.destroy().catch(() => {});
       },
     };

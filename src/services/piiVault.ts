@@ -22,7 +22,7 @@ export interface VaultEntry {
 
 export interface TaggedSensitiveTerm {
   text: string;
-  source: 'nano' | 'manual';
+  source: VaultSource;
   category?: PiiCategory;
 }
 
@@ -206,15 +206,15 @@ export function redactLocally(
     enabledCategories.LOCATION ||
     enabledCategories.CUSTOM
   ) {
-    // Normalize string and tagged Nano/manual terms, keeping longest matches first
-    const normalizedTerms: Array<{ text: string; source: 'nano' | 'manual'; category: PiiCategory }> = [];
+    // Normalize string and tagged regex/Nano/manual terms, keeping longest matches first
+    const normalizedTerms: Array<{ text: string; source: VaultSource; category: PiiCategory }> = [];
     const dedup = new Set<string>();
 
     for (const item of extraSensitiveTerms) {
       const raw = typeof item === 'string' ? item : item.text;
       const trimmed = raw.trim();
       if (trimmed.length < 2 || trimmed.startsWith('[') || trimmed.endsWith(']')) continue;
-      const source: 'nano' | 'manual' = typeof item === 'string' ? 'manual' : item.source;
+      const source: VaultSource = typeof item === 'string' ? 'manual' : item.source;
       const category: PiiCategory =
         typeof item === 'string' ? 'PERSON' : (item.category ?? (source === 'manual' ? 'CUSTOM' : 'PERSON'));
       if (enabledCategories[category] === false) continue;

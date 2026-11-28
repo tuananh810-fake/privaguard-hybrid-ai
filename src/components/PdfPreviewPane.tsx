@@ -1,7 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, PenSquare, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import type { VaultEntry } from '../services/piiVault';
-import type { DocumentSession, SharedPdfDocumentProxy } from '../services/documentSession';
+import type {
+  CachedPdfPreviewPage,
+  DocumentSession,
+  SharedPdfDocumentProxy,
+} from '../services/documentSession';
 import {
   matchPdfTextItemsToVault,
   type ManualPdfBox,
@@ -16,9 +20,10 @@ interface PdfPreviewPaneProps {
   vault: VaultEntry[];
   visualMode: PreviewVisualMode;
   manualBoxes: ManualPdfBox[];
-  onAddManualBox: (box: ManualPdfBox) => void;
-  onRemoveManualBox: (id: string) => void;
+  onAddManualBox?: (box: ManualPdfBox) => void;
+  onRemoveManualBox?: (id: string) => void;
   onWhitelistValue?: (value: string) => void;
+  allowDrawBox?: boolean;
 }
 
 interface OverlayBox {
@@ -71,6 +76,7 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
   onAddManualBox,
   onRemoveManualBox,
   onWhitelistValue,
+  allowDrawBox = true,
 }) => {
   const [basePages, setBasePages] = useState<RenderedBasePage[]>([]);
   const [totalPages, setTotalPages] = useState(0);
@@ -96,38 +102,47 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
   } | null>(null);
 
   const pageRefs = useRef<Record<number, HTMLDivElement | null>>({});
-  const objectUrlsRef = useRef<string[]>([]);
+  const standaloneObjectUrlsRef = useRef<string[]>([]);
   const renderedPagesRef = useRef<RenderedBasePage[]>([]);
   const activeFileRef = useRef<File | null>(null);
 
-  const revokeAllObjectUrls = () => {
-    for (const u of objectUrlsRef.current) {
+  const revokeStandaloneUrls = () => {
+    for (const u of standaloneObjectUrlsRef.current) {
       try {
         URL.revokeObjectURL(u);
       } catch {
         // ignore revoke errors
       }
     }
-    objectUrlsRef.current = [];
+    standaloneObjectUrlsRef.current = [];
   };
 
   useEffect(() => {
     return () => {
-      revokeAllObjectUrls();
+      revokeStandaloneUrls();
     };
   }, []);
 
   useEffect(() => {
     if (activeFileRef.current !== file) {
       activeFileRef.current = file;
-      revokeAllObjectUrls();
-      renderedPagesRef.current = [];
-      setBasePages([]);
+      revokeStandaloneUrls();
+      const shared = session?.file === file ? session.pdf : undefined;
+      const preRendered: RenderedBasePage[] = [];
+      if (shared && shared.renderedPages.size > 0) {
+        for (let p = 1; p <= Math.min(shared.totalPages, INITIAL_PREVIEW_PAGES); p++) {
+          const cached = shared.renderedPages.get(p);
+          if (cached) preRendered.push(cached);
+          else break;
+        }
+      }
+      renderedPagesRef.current = preRendered;
+      setBasePages(preRendered);
       setMaxToShow(INITIAL_PREVIEW_PAGES);
-      setTotalPages(session?.file === file && session.pdf ? session.pdf.totalPages : 0);
+      setTotalPages(shared ? shared.totalPages : 0);
       setSelectedLeak(null);
       setError(null);
-      setLoading(true);
+      setLoading(preRendered.length === 0);
     }
   }, [file, session]);
 
@@ -149,6 +164,106 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
       setRenderingMore(true);
     }
     setError(null);
+
+    const renderOrReuseSharedPage = async (
+      pdf: SharedPdfDocumentProxy,
+      p: number
+    ): Promise<CachedPdfPreviewPage | null> => {
+      if (sharedPdf) {
+        const hit = sharedPdf.renderedPages.get(p);
+        if (hit) return hit;
+        const inFlight = sharedPdf.inFlightRenders.get(p);
+        if (inFlight) return inFlight;
+      }
+
+      const task = (async (): Promise<CachedPdfPreviewPage | null> => {
+        const page = await pdf.getPage(p);
+        const viewport = page.getViewport({ scale: 1.35 });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+
+        let items: PdfTextSpanItem[];
+        if (sharedPdf && sharedPdf.pageItems[p - 1]) {
+          items = sharedPdf.pageItems[p - 1];
+        } else {
+          const content = await page.getTextContent();
+          items = [];
+          for (const rawItem of content.items) {
+            if (
+              rawItem &&
+              typeof rawItem === 'object' &&
+              'str' in rawItem &&
+              typeof (rawItem as { str?: unknown }).str === 'string' &&
+              (rawItem as { str: string }).str
+            ) {
+              const ri = rawItem as {
+                str: string;
+                transform?: number[];
+                width?: number;
+                height?: number;
+              };
+              items.push({
+                str: ri.str,
+                transform: Array.isArray(ri.transform) ? ri.transform : [1, 0, 0, 1, 0, 0],
+                width: typeof ri.width === 'number' ? ri.width : 0,
+                height: typeof ri.height === 'number' ? ri.height : 0,
+              });
+            }
+          }
+        }
+
+        const vpW = canvas.width;
+        const vpH = canvas.height;
+        const toPercentRect = (x: number, y: number, w: number, h: number) => {
+          const p1 = viewport.convertToViewportPoint(x, y);
+          const p2 = viewport.convertToViewportPoint(x + w, y + h);
+          const rx = Math.max(0, Math.min(p1[0], p2[0]) - 2);
+          const ry = Math.max(0, Math.min(p1[1], p2[1]) - 2);
+          const rw = Math.max(16, Math.abs(p2[0] - p1[0]) + 4);
+          const rh = Math.max(13, Math.abs(p2[1] - p1[1]) + 4);
+          return {
+            xPct: (rx / vpW) * 100,
+            yPct: (ry / vpH) * 100,
+            wPct: Math.min(100 - (rx / vpW) * 100, (rw / vpW) * 100),
+            hPct: Math.min(100 - (ry / vpH) * 100, (rh / vpH) * 100),
+          };
+        };
+
+        const { url, isObjectUrl } = await canvasToPreviewUrl(canvas, 0.86);
+        const built: CachedPdfPreviewPage = {
+          pageNum: p,
+          dataUrl: url,
+          isObjectUrl,
+          width: vpW,
+          height: vpH,
+          items,
+          toPercentRect,
+        };
+        if (sharedPdf) {
+          sharedPdf.renderedPages.set(p, built);
+        } else if (isObjectUrl) {
+          standaloneObjectUrlsRef.current.push(url);
+        }
+        return built;
+      })();
+
+      if (sharedPdf) {
+        sharedPdf.inFlightRenders.set(p, task);
+        task.finally(() => {
+          if (sharedPdf.inFlightRenders.get(p) === task) {
+            sharedPdf.inFlightRenders.delete(p);
+          }
+        });
+      }
+      return task;
+    };
 
     void (async () => {
       try {
@@ -180,91 +295,17 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
 
         for (let p = startPage; p <= targetCount; p++) {
           if (cancelled) break;
-          const page = await pdf.getPage(p);
-          const viewport = page.getViewport({ scale: 1.35 });
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(viewport.width));
-          canvas.height = Math.max(1, Math.round(viewport.height));
-          const ctx = canvas.getContext('2d');
-          if (!ctx) continue;
+          const renderedPage = await renderOrReuseSharedPage(pdf, p);
+          if (cancelled || !renderedPage) break;
 
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-          if (cancelled) break;
-
-          // Zero-duplicate text extraction: reuse pre-extracted page items from DocumentSession!
-          let items: PdfTextSpanItem[];
-          if (sharedPdf && sharedPdf.pageItems[p - 1]) {
-            items = sharedPdf.pageItems[p - 1];
-          } else {
-            const content = await page.getTextContent();
-            items = [];
-            for (const rawItem of content.items) {
-              if (
-                rawItem &&
-                typeof rawItem === 'object' &&
-                'str' in rawItem &&
-                typeof (rawItem as { str?: unknown }).str === 'string' &&
-                (rawItem as { str: string }).str
-              ) {
-                const ri = rawItem as {
-                  str: string;
-                  transform?: number[];
-                  width?: number;
-                  height?: number;
-                };
-                items.push({
-                  str: ri.str,
-                  transform: Array.isArray(ri.transform) ? ri.transform : [1, 0, 0, 1, 0, 0],
-                  width: typeof ri.width === 'number' ? ri.width : 0,
-                  height: typeof ri.height === 'number' ? ri.height : 0,
-                });
-              }
-            }
+          // Deduplicate in case of rapid updates
+          if (!renderedPagesRef.current.some((ep) => ep.pageNum === p)) {
+            renderedPagesRef.current = [...renderedPagesRef.current, renderedPage];
+            setBasePages(renderedPagesRef.current);
           }
-
-          const vpW = canvas.width;
-          const vpH = canvas.height;
-          const toPercentRect = (x: number, y: number, w: number, h: number) => {
-            const p1 = viewport.convertToViewportPoint(x, y);
-            const p2 = viewport.convertToViewportPoint(x + w, y + h);
-            const rx = Math.max(0, Math.min(p1[0], p2[0]) - 2);
-            const ry = Math.max(0, Math.min(p1[1], p2[1]) - 2);
-            const rw = Math.max(16, Math.abs(p2[0] - p1[0]) + 4);
-            const rh = Math.max(13, Math.abs(p2[1] - p1[1]) + 4);
-            return {
-              xPct: (rx / vpW) * 100,
-              yPct: (ry / vpH) * 100,
-              wPct: Math.min(100 - (rx / vpW) * 100, (rw / vpW) * 100),
-              hPct: Math.min(100 - (ry / vpH) * 100, (rh / vpH) * 100),
-            };
-          };
-
-          // Async non-blocking JPEG encoding + ObjectURL (never blocks main thread like toDataURL)
-          const { url, isObjectUrl } = await canvasToPreviewUrl(canvas, 0.86);
-          if (cancelled) {
-            if (isObjectUrl) URL.revokeObjectURL(url);
-            break;
-          }
-          if (isObjectUrl) objectUrlsRef.current.push(url);
-
-          const renderedPage: RenderedBasePage = {
-            pageNum: p,
-            dataUrl: url,
-            width: vpW,
-            height: vpH,
-            items,
-            toPercentRect,
-          };
-
-          // Stream each page immediately into the DOM so Page 1 paints in ~100ms
-          renderedPagesRef.current = [...renderedPagesRef.current, renderedPage];
-          setBasePages(renderedPagesRef.current);
           setLoading(false);
 
-          // Yield between pages so browser stays responsive at 60 FPS
-          if (p < targetCount) {
+          if (p < targetCount && !sharedPdf?.renderedPages.has(p + 1)) {
             await new Promise<void>((r) => setTimeout(r, 0));
           }
         }
@@ -326,7 +367,7 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
   }
 
   function handlePointerDown(pageNum: number, e: React.PointerEvent<HTMLDivElement>) {
-    if (!drawMode || e.button !== 0) return;
+    if (!allowDrawBox || !drawMode || e.button !== 0) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = getRelativePoint(e);
@@ -346,7 +387,7 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
     const wRatio = Math.abs(draftBox.curX - draftBox.startX);
     const hRatio = Math.abs(draftBox.curY - draftBox.startY);
     setDraftBox(null);
-    if (wRatio >= 0.02 && hRatio >= 0.012) {
+    if (wRatio >= 0.02 && hRatio >= 0.012 && onAddManualBox) {
       onAddManualBox({
         id: `mb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         pageNum,
@@ -409,19 +450,21 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setDrawMode((v) => !v)}
-          title="Drag directly on any PDF page to cover signatures, stamps, or scanned PII"
-          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] font-medium transition ${
-            drawMode
-              ? 'border-[var(--n-accent)] bg-[var(--n-accent-soft)] text-[var(--n-accent)]'
-              : 'border-[var(--n-border)] bg-[var(--n-surface)] text-[var(--n-text)] hover:bg-[var(--n-hover)]'
-          }`}
-        >
-          <PenSquare className="h-3 w-3" />
-          {drawMode ? 'Drawing mask (drag on page)' : 'Draw mask'}
-        </button>
+        {allowDrawBox && onAddManualBox && (
+          <button
+            type="button"
+            onClick={() => setDrawMode((v) => !v)}
+            title="Drag directly on any PDF page to cover signatures, stamps, or scanned PII"
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] font-medium transition ${
+              drawMode
+                ? 'border-[var(--n-accent)] bg-[var(--n-accent-soft)] text-[var(--n-accent)]'
+                : 'border-[var(--n-border)] bg-[var(--n-surface)] text-[var(--n-text)] hover:bg-[var(--n-hover)]'
+            }`}
+          >
+            <PenSquare className="h-3 w-3" />
+            {drawMode ? 'Drawing box (drag)' : 'Cover area'}
+          </button>
+        )}
       </div>
 
       {/* Selected Leak Popover Bar */}
@@ -565,17 +608,19 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
                   >
                     {mb.label || '[MANUAL]'}
                   </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRemoveManualBox(mb.id);
-                    }}
-                    aria-label="Remove manual redaction box"
-                    className="rounded bg-black/70 p-0.5 text-white opacity-80 transition hover:bg-red-600 hover:opacity-100"
-                  >
-                    <X className="h-2.5 w-2.5" />
-                  </button>
+                  {onRemoveManualBox && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveManualBox(mb.id);
+                      }}
+                      aria-label="Remove manual redaction box"
+                      className="rounded bg-black/70 p-0.5 text-white opacity-80 transition hover:bg-red-600 hover:opacity-100"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  )}
                 </div>
               ))}
 
