@@ -146,35 +146,15 @@ export async function sanitizeInterceptedFile(
         error?: string;
       };
 
-      // Fast 2-hop path: send directly to pre-warmed offscreen.html (bypassing background SW hop!)
-      let msg = await safeSendMessage<OffscreenPdfResp>(
+      // Always route via background SW -> pre-warmed offscreen.html (Chrome MV3 requires SW relay from content scripts)
+      const msg = await safeSendMessage<OffscreenPdfResp>(
         {
-          target: 'offscreen',
-          type: 'OFFSCREEN_REDACT_PDF',
+          type: 'REDACT_PDF_FILE',
           base64Bytes: b64,
           smartContextGuard,
         },
         20_000
       );
-
-      // Cold fallback: if offscreen wasn't awake yet, ask background to boot it once, then call direct
-      if (!msg.ok && /Receiving end does not exist|No response/i.test(msg.error || '')) {
-        const wake = await safeSendMessage<{ ok?: boolean; error?: string }>(
-          { type: 'ENSURE_OFFSCREEN' },
-          6_000
-        );
-        if (wake.ok && wake.data?.ok) {
-          msg = await safeSendMessage<OffscreenPdfResp>(
-            {
-              target: 'offscreen',
-              type: 'OFFSCREEN_REDACT_PDF',
-              base64Bytes: b64,
-              smartContextGuard,
-            },
-            20_000
-          );
-        }
-      }
 
       const resp = msg.data;
       if (!msg.ok || !resp?.ok || !resp.analysis) {

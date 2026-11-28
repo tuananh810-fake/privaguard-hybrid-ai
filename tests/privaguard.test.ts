@@ -428,7 +428,7 @@ test('v6.2 buildNanoChunkPlan: reports exact character coverage and truncation o
 
 test('v6.3 discoverSemanticEntitiesWithNano: reports timedOut=true on slow Nano, respects custom timeoutMs, and distinguishes AbortController cancel', async () => {
   assert.equal(NANO_MANUAL_SCAN_TIMEOUT_MS, 30_000);
-  assert.equal(NANO_AUTO_SCAN_TIMEOUT_MS, 12_000);
+  assert.equal(NANO_AUTO_SCAN_TIMEOUT_MS, 4_000);
 
   const sampleText =
     'Disclosing Party: NovaGrid Cloud Ltd., 450 Market Street. Contact: Elena Vance and Nguyễn Minh Khôi at elena@novagrid-demo.io.';
@@ -475,9 +475,9 @@ test('v6.3 discoverSemanticEntitiesWithNano: reports timedOut=true on slow Nano,
   assert.deepEqual(abortedRes.entities, []);
 });
 
-test('v6.3 cloud TTFT cooldown: 12s timeout + 90s session bypass routes stalled primary model straight to Lite fallback', () => {
-  assert.equal(CLOUD_TTFT_TIMEOUT_MS, 12_000);
-  assert.equal(STALLED_MODEL_COOLDOWN_MS, 90_000);
+test('v6.3 cloud TTFT cooldown: 6s timeout + 3m session bypass routes stalled primary model straight to Lite fallback', () => {
+  assert.equal(CLOUD_TTFT_TIMEOUT_MS, 6_000);
+  assert.equal(STALLED_MODEL_COOLDOWN_MS, 3 * 60_000);
 
   const stalled = new Map<string, number>();
   const t0 = 1_000_000;

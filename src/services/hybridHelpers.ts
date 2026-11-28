@@ -1,7 +1,7 @@
 export type AnalysisTask = 'executive' | 'risk_audit' | 'action_plan' | 'quick_offline';
 
-export const CLOUD_TTFT_TIMEOUT_MS = 12_000;
-export const STALLED_MODEL_COOLDOWN_MS = 90_000;
+export const CLOUD_TTFT_TIMEOUT_MS = 6_000;
+export const STALLED_MODEL_COOLDOWN_MS = 3 * 60_000;
 
 export function markCloudModelStalled(
   stalledModels: Map<string, number>,
