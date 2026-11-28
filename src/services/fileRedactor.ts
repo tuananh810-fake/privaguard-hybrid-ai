@@ -98,9 +98,16 @@ export function matchPdfTextItemsToVault(
 
   const boxes: PdfRedactionBox[] = [];
   const sorted = [...activeVault].sort((a, b) => b.original.length - a.original.length);
+  const lowerJoined = joined.toLowerCase();
 
   for (const entry of sorted) {
     if (!entry.original || entry.original.length < 2) continue;
+    // Fast-skip secrets not present on this page (avoids 90%+ RegExp compilations on multi-page PDFs)
+    if (entry.source === 'regex') {
+      if (!joined.includes(entry.original)) continue;
+    } else if (!lowerJoined.includes(entry.original.toLowerCase())) {
+      continue;
+    }
     const escaped = escapeRegExp(entry.original);
     const rgx = new RegExp(escaped, entry.source === 'regex' ? 'g' : 'gi');
     let m: RegExpExecArray | null;

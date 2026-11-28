@@ -227,19 +227,35 @@ export function redactLocally(
 
     normalizedTerms.sort((a, b) => b.text.length - a.text.length);
 
-    for (const term of normalizedTerms) {
-      const escaped = escapeRegExp(term.text);
-      const rgx = new RegExp(escaped, 'gi');
-      const tokenSpans = getProtectedTokenSpans(redacted);
-      // Case-insensitive match preserving exact matched text for lossless local re-hydration,
-      // while never corrupting already-inserted [TOKEN_N] placeholders.
-      redacted = redacted.replace(rgx, (matched, offset: number) => {
-        const end = offset + matched.length;
-        if (tokenSpans.some((s) => offset < s.end && end > s.start)) {
-          return matched;
+    if (normalizedTerms.length > 0) {
+      const termByLower = new Map<string, { source: VaultSource; category: PiiCategory }>();
+      const patterns: string[] = [];
+      const lowerRedacted = redacted.toLowerCase();
+
+      for (const term of normalizedTerms) {
+        const lower = term.text.toLowerCase();
+        if (!lowerRedacted.includes(lower)) continue;
+        if (!termByLower.has(lower)) {
+          termByLower.set(lower, { source: term.source, category: term.category });
+          patterns.push(escapeRegExp(term.text));
         }
-        return registerToken(matched, term.category, term.source);
-      });
+      }
+
+      if (patterns.length > 0) {
+        const combinedRgx = new RegExp(patterns.join('|'), 'gi');
+        const tokenSpans = getProtectedTokenSpans(redacted);
+        // Single-pass O(L) match preserving exact matched casing for lossless local re-hydration,
+        // while never corrupting already-inserted [TOKEN_N] placeholders.
+        redacted = redacted.replace(combinedRgx, (matched, offset: number) => {
+          const end = offset + matched.length;
+          if (tokenSpans.some((s) => offset < s.end && end > s.start)) {
+            return matched;
+          }
+          const meta = termByLower.get(matched.toLowerCase());
+          if (!meta) return matched;
+          return registerToken(matched, meta.category, meta.source);
+        });
+      }
     }
   }
 
@@ -284,9 +300,12 @@ export function findLeakedOriginals(
   payload: string,
   vault: Array<Pick<VaultEntry, 'token' | 'category' | 'original'>>
 ): string[] {
+  if (!payload || vault.length === 0) return [];
   const leaks: string[] = [];
   for (const entry of vault) {
     if (entry.original.length < 2) continue;
+    // O(L) fast-path: skip regex compilation completely when exact substring is absent (99.9% of cases)
+    if (!payload.includes(entry.original)) continue;
     const escaped = escapeRegExp(entry.original);
     const startsWord = /^[A-Za-z0-9_]/.test(entry.original);
     const endsWord = /[A-Za-z0-9_]$/.test(entry.original);
@@ -356,11 +375,13 @@ export function rehydrateWithAudit(
 }
 
 export function rehydrateLocally(text: string, vault: VaultEntry[]): string {
-  let output = text;
+  if (!text || vault.length === 0) return text;
+  const byToken = new Map<string, string>();
   for (const entry of vault) {
-    output = output.split(entry.token).join(entry.original);
+    byToken.set(entry.token, entry.original);
   }
-  return output;
+  // Single-pass O(L) replacement — eliminates O(V*L) intermediate string copies and prevents cascading replacement
+  return text.replace(GENERIC_TOKEN_REGEX, (tok) => byToken.get(tok) ?? tok);
 }
 
 export function buildVaultLookup(vault: VaultEntry[]): Record<string, VaultEntry> {

@@ -18,6 +18,7 @@ interface ExportMenuButtonProps {
   placement?: 'down' | 'up';
   size?: 'xs' | 'sm';
   variant?: 'ghost' | 'primary';
+  onPrefetch?: () => void;
   title?: string;
 }
 
@@ -31,6 +32,7 @@ export const ExportMenuButton: React.FC<ExportMenuButtonProps> = ({
   placement = 'down',
   size = 'sm',
   variant = 'ghost',
+  onPrefetch,
   title,
 }) => {
   const [open, setOpen] = useState(false);
@@ -66,6 +68,8 @@ export const ExportMenuButton: React.FC<ExportMenuButtonProps> = ({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
+        onPointerEnter={onPrefetch}
+        onFocus={onPrefetch}
         disabled={disabled || busy}
         title={title}
         aria-haspopup="menu"

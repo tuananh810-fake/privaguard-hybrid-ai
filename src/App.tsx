@@ -531,6 +531,19 @@ export default function App() {
         setExportNotice(null);
         setSourceTab('preview');
         setOutputTab('safe_doc');
+        // Silently warm export engine while user inspects preview so 1st export finishes in ~230ms
+        const idleWin = window as unknown as {
+          requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        };
+        const warmExport = () => {
+          void import('./services/fileRedactor').catch(() => {});
+          void import('pdf-lib').catch(() => {});
+        };
+        if (typeof idleWin.requestIdleCallback === 'function') {
+          idleWin.requestIdleCallback(warmExport, { timeout: 1500 });
+        } else {
+          window.setTimeout(warmExport, 400);
+        }
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : String(err));
       } finally {

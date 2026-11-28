@@ -39,6 +39,14 @@ const DocumentPreviewPane = lazy(() =>
   import('./DocumentPreviewPane').then((m) => ({ default: m.DocumentPreviewPane }))
 );
 
+let exportEnginesPrefetched = false;
+function prefetchExportEngines(): void {
+  if (exportEnginesPrefetched) return;
+  exportEnginesPrefetched = true;
+  void import('../services/fileRedactor').catch(() => {});
+  void import('pdf-lib').catch(() => {});
+}
+
 export type OutputTabKey = 'safe_doc' | 'ai_check';
 
 export const TASK_OPTIONS: { key: AnalysisTask; label: string }[] = [
@@ -497,6 +505,7 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
               disabled={!canExport}
               align="right"
               placement="down"
+              onPrefetch={prefetchExportEngines}
               title="Download your sanitized document immediately in your chosen format"
               onSelect={(fmt) => onExportSafeDocument(fmt as SafeDocumentExportFormat)}
             />

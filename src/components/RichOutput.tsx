@@ -177,7 +177,7 @@ export const HighlightedRedactedText = memo(
     vaultLookup?: Record<string, VaultEntry>;
     inline?: boolean;
   }) => {
-    const parts = text.split(TOKEN_REGEX);
+    const parts = useMemo(() => text.split(TOKEN_REGEX), [text]);
     const Wrapper = inline ? 'span' : 'div';
     return (
       <Wrapper className={inline ? 'break-words' : 'whitespace-pre-wrap break-words'}>

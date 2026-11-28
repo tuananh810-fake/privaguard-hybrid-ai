@@ -17,6 +17,14 @@ const DocumentPreviewPane = lazy(() =>
   import('./DocumentPreviewPane').then((m) => ({ default: m.DocumentPreviewPane }))
 );
 
+let docEnginesPrefetched = false;
+function prefetchDocumentEngines(): void {
+  if (docEnginesPrefetched) return;
+  docEnginesPrefetched = true;
+  void import('../services/documentSession').catch(() => {});
+  void import('./DocumentPreviewPane').catch(() => {});
+}
+
 export type SourceTabKey = 'preview' | 'text';
 
 interface DocumentInputPanelProps {
@@ -127,7 +135,10 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
       e.preventDefault();
       e.stopPropagation();
       dragDepthRef.current += 1;
-      if (e.dataTransfer.types.includes('Files')) setIsDragging(true);
+      if (e.dataTransfer.types.includes('Files')) {
+        setIsDragging(true);
+        prefetchDocumentEngines();
+      }
     }
 
     function handleDragOver(e: React.DragEvent) {
@@ -196,9 +207,21 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-[20px] font-bold tracking-tight text-[var(--n-text)]">Source</h2>
             <div className="flex items-center gap-1.5">
+              {!originalFile && rawText.trim().length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onRawTextChange('')}
+                  title="Clear text editor to paste your own document"
+                  className="rounded-md px-2 py-1.5 text-[12px] font-medium text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
+                >
+                  Clear
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => textFileRef.current?.click()}
+                onPointerEnter={prefetchDocumentEngines}
+                onFocus={prefetchDocumentEngines}
                 disabled={extractingFile}
                 className="inline-flex items-center gap-1.5 rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--n-text)] transition hover:bg-[var(--n-hover)] disabled:opacity-50"
               >
@@ -238,6 +261,8 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
             <button
               type="button"
               onClick={() => handleLoadSampleFile('pdf')}
+              onPointerEnter={prefetchDocumentEngines}
+              onFocus={prefetchDocumentEngines}
               disabled={extractingFile || loadingSample !== null}
               aria-label="Try sample NDA PDF processed locally"
               className="inline-flex items-center gap-1 rounded-md bg-[var(--n-surface)] px-2 py-0.5 text-[12px] font-medium text-[var(--n-text)] transition hover:bg-[var(--n-hover)] disabled:opacity-50"
