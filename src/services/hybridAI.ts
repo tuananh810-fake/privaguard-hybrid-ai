@@ -11,7 +11,9 @@ import {
   isMockNanoEcho,
   markCloudModelStalled,
   ParsedRiskBanner,
+  parsePartialStructuredAudit,
   parseStructuredAudit,
+  PartialStructuredAudit,
   resolveEffectiveCloudModel,
   sanitizeNanoResult,
   selectPreferredCloudModel,
@@ -27,6 +29,7 @@ import {
 export type {
   AnalysisTask,
   ParsedRiskBanner,
+  PartialStructuredAudit,
   StructuredAuditReport,
   StructuredFinding,
   StructuredRemediation,
@@ -35,6 +38,7 @@ export {
   buildTaskPrompt,
   extractRiskBanner,
   FAST_CLOUD_MODEL,
+  parsePartialStructuredAudit,
   parseStructuredAudit,
   selectPreferredCloudModel,
   structuredAuditToMarkdown,
@@ -308,7 +312,8 @@ async function runSingleStream(
   useStructuredAudit: boolean,
   nanoAvailable: boolean,
   onChunk?: (partialText: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onPartialAudit?: (partial: PartialStructuredAudit | null) => void
 ): Promise<HybridResponse> {
   let ttftMs = 0;
   const systemInstruction = getSystemInstruction(systemPromptStyle);
@@ -364,6 +369,13 @@ async function runSingleStream(
         if (!detectedMockEcho && isMockNanoEcho(accumulated)) {
           detectedMockEcho = true;
           onChunk?.('');
+          onPartialAudit?.(null);
+        }
+        if (!detectedMockEcho && useStructuredAudit && onPartialAudit) {
+          const partialAudit = parsePartialStructuredAudit(accumulated);
+          if (partialAudit) {
+            onPartialAudit(partialAudit);
+          }
         }
         if (!detectedMockEcho && shouldEmitStreamChunk(accumulated, useStructuredAudit)) {
           onChunk?.(accumulated);
@@ -448,7 +460,8 @@ export async function generateHybridStream(
   signal?: AbortSignal,
   systemPromptStyle = 'concise_executive',
   useStructuredAudit = false,
-  nanoAvailable = false
+  nanoAvailable = false,
+  onPartialAudit?: (partial: PartialStructuredAudit | null) => void
 ): Promise<HybridResponse> {
   const { model: activeCloudModel, bypassedToFallback } = resolveEffectiveCloudModel(
     cloudModel,
@@ -515,7 +528,8 @@ export async function generateHybridStream(
       useStructuredAudit,
       nanoAvailable,
       onChunk,
-      signal
+      signal,
+      onPartialAudit
     );
     const finalRes: HybridResponse =
       bypassedToFallback && res.inferenceSource !== 'ON_DEVICE'
@@ -574,7 +588,8 @@ export async function generateHybridStream(
         useStructuredAudit,
         nanoAvailable,
         onChunk,
-        signal
+        signal,
+        onPartialAudit
       );
       const taggedFallback: HybridResponse = {
         ...fallbackRes,

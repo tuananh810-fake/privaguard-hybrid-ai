@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Eye, RefreshCw, ShieldAlert } from 'lucide-react';
 import type { VaultEntry } from '../services/piiVault';
+import type { DocumentSession } from '../services/documentSession';
 import { safeSanitizeDocumentHtml } from '../services/safeHtml';
 import type { PreviewVisualMode } from './PdfPreviewPane';
 
 interface DocxPreviewPaneProps {
   file: File;
+  session?: DocumentSession | null;
   vault: VaultEntry[];
   visualMode: PreviewVisualMode;
   onAddManualTerm?: (term: string) => void;
@@ -213,23 +215,31 @@ SafeHtmlDocumentView.displayName = 'SafeHtmlDocumentView';
 
 export const DocxPreviewPane: React.FC<DocxPreviewPaneProps> = ({
   file,
+  session = null,
   vault,
   visualMode,
   onAddManualTerm,
   onWhitelistValue,
 }) => {
-  const [sanitizedHtml, setSanitizedHtml] = useState<string>('');
-  const [loading, setLoading] = useState(true);
+  const cachedHtml = session?.file === file && session.docx ? session.docx.sanitizedHtml : null;
+  const [sanitizedHtml, setSanitizedHtml] = useState<string>(cachedHtml ?? '');
+  const [loading, setLoading] = useState(!cachedHtml);
   const [error, setError] = useState<string | null>(null);
   const [selectedLeak, setSelectedLeak] = useState<VaultEntry | null>(null);
   const [selectedPhrase, setSelectedPhrase] = useState('');
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
     setError(null);
     setSelectedLeak(null);
 
+    if (cachedHtml !== null) {
+      setSanitizedHtml(cachedHtml);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
     void (async () => {
       try {
         const mammothMod = await import('mammoth');
@@ -251,7 +261,7 @@ export const DocxPreviewPane: React.FC<DocxPreviewPaneProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [file]);
+  }, [file, cachedHtml]);
 
   function handleMouseUp() {
     if (!onAddManualTerm || typeof window === 'undefined') return;

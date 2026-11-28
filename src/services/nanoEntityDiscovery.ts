@@ -22,7 +22,54 @@ export const NANO_CHUNK_OVERLAP = 120;
 export const NANO_MAX_CHUNKS = 3;
 export const NANO_MANUAL_SCAN_TIMEOUT_MS = 30_000;
 export const NANO_AUTO_SCAN_TIMEOUT_MS = 4_000;
-export const NANO_FOLLOWUP_SCAN_TIMEOUT_MS = 5_000;
+export const NANO_FOLLOWUP_SCAN_TIMEOUT_MS = 2_000;
+
+const ENTITY_CUE_REGEX =
+  /\b(?:mr|mrs|ms|dr|prof|ceo|cto|cfo|vp|director|manager|owner|author|signed|client|customer|patient|employee|recipient|contact|company|corp|inc|ltd|llc|pte|gmbh|bank|hospital|clinic|university|address|street|ave|avenue|road|rd|blvd|suite|floor|district|ward|city|province|ông|bà|anh|chị|giám đốc|nhân viên|khách hàng|bệnh nhân|người đại diện|công ty|tập đoàn|ngân hàng|bệnh viện|địa chỉ|đường|phường|quận|thành phố|tỉnh)\b/i;
+
+// Matches 2+ consecutive Title-Case words (supports English & Vietnamese diacritics)
+const PROPER_NOUN_PAIR_REGEX =
+  /(?:\p{Lu}\p{Ll}{1,20})(?:\s+\p{Lu}\p{Ll}{1,20}){1,4}/u;
+
+/**
+ * Fast heuristic check (< 0.1 ms) for whether a short follow-up question or line
+ * likely contains unmasked PERSON/ORG/ADDRESS entities worth spending Nano time on.
+ */
+export function hasLikelySemanticEntities(text: string): boolean {
+  if (!text || text.trim().length < 3) return false;
+  if (ENTITY_CUE_REGEX.test(text)) return true;
+  if (PROPER_NOUN_PAIR_REGEX.test(text)) return true;
+  // Mid-sentence capitalized word (skipping first character of the text and bracketed tokens)
+  const withoutTokens = text.replace(/\[[A-Z0-9_]+\]/g, '');
+  return /[a-zà-ỹ0-9,;:]\s+\p{Lu}\p{Ll}{2,}/u.test(withoutTokens);
+}
+
+/**
+ * Smart Delta Pre-Filter for long documents (> 1,600 chars):
+ * Keeps only verbatim lines likely to contain PERSON/ORG/ADDRESS entities, cutting
+ * Nano input tokens by 50-75% while preserving exact substring fidelity for filterNanoEntities.
+ */
+export function extractCandidateTextForNano(
+  rawText: string,
+  maxChars = NANO_CHUNK_SIZE * NANO_MAX_CHUNKS
+): string {
+  if (rawText.length <= NANO_CHUNK_SIZE) return rawText;
+  const lines = rawText.split(/\r?\n/);
+  const picked: string[] = [];
+  let len = 0;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (!hasLikelySemanticEntities(trimmed)) continue;
+    if (len + trimmed.length + 1 > maxChars) break;
+    picked.push(trimmed);
+    len += trimmed.length + 1;
+  }
+
+  // Fallback to raw prefix if heuristic filtered everything out
+  return picked.length > 0 ? picked.join('\n') : rawText.slice(0, maxChars);
+}
 
 export interface NanoChunkSlice {
   text: string;
@@ -299,7 +346,8 @@ export async function discoverSemanticEntitiesWithNano(
       };
     }
 
-    const plan = buildNanoChunkPlan(rawText);
+    const scanInput = options.generateChunkText ? rawText : extractCandidateTextForNano(rawText);
+    const plan = buildNanoChunkPlan(scanInput);
 
     for (const chunk of plan.chunks) {
       if (controller.signal.aborted) break;

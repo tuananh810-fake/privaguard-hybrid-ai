@@ -22,6 +22,7 @@ import {
   extractRiskBanner,
   FollowUpMessage,
   HybridResponse,
+  PartialStructuredAudit,
   StructuredAuditReport,
 } from '../services/hybridAI';
 import { rehydrateLocally, SourceCounts, VaultEntry } from '../services/piiVault';
@@ -42,6 +43,7 @@ export interface RunMetrics {
 
 interface AnalysisOutputPanelProps {
   result: HybridResponse | null;
+  streamingAudit?: PartialStructuredAudit | null;
   runMetrics: RunMetrics | null;
   isHistoricalView: boolean;
   displayedMarkdown: string;
@@ -96,22 +98,25 @@ const SEVERITY_BADGE: Record<string, string> = {
 };
 
 const StructuredAuditView: React.FC<{
-  report: StructuredAuditReport;
+  report: StructuredAuditReport | PartialStructuredAudit;
   rehydrate: boolean;
   vault: VaultEntry[];
   vaultLookup: Record<string, VaultEntry>;
-}> = memo(({ report, rehydrate, vault, vaultLookup }) => {
+  streaming?: boolean;
+}> = memo(({ report, rehydrate, vault, vaultLookup, streaming = false }) => {
   const [checked, setChecked] = useState<Record<number, boolean>>({});
   useEffect(() => {
-    setChecked({});
-  }, [report]);
+    if (!streaming) setChecked({});
+  }, [report, streaming]);
   const completedCount = Object.values(checked).filter(Boolean).length;
   const format = (s: string) => (rehydrate ? rehydrateLocally(s, vault) : s);
 
+  const score = report.riskScore ?? 0;
+  const hasScore = report.riskScore !== undefined;
   const barColor =
-    report.riskScore >= 75
+    score >= 75
       ? 'bg-[var(--n-danger)]'
-      : report.riskScore >= 40
+      : score >= 40
         ? 'bg-[var(--n-warn)]'
         : 'bg-[var(--n-accent)]';
 
@@ -123,24 +128,40 @@ const StructuredAuditView: React.FC<{
           <div className="flex items-center gap-2 text-[14px] font-semibold text-[var(--n-text)]">
             <ShieldAlert className="h-4 w-4 text-[var(--n-warn)]" />
             <span>Risk level:</span>
-            <span
-              className={`rounded px-2 py-0.5 text-[12px] font-medium ${SEVERITY_BADGE[report.riskLevel]}`}
-            >
-              {report.riskLevel.charAt(0) + report.riskLevel.slice(1).toLowerCase()}
-            </span>
+            {report.riskLevel ? (
+              <span
+                className={`rounded px-2 py-0.5 text-[12px] font-medium ${SEVERITY_BADGE[report.riskLevel]}`}
+              >
+                {report.riskLevel.charAt(0) + report.riskLevel.slice(1).toLowerCase()}
+              </span>
+            ) : (
+              <span className="rounded bg-[var(--n-border)] px-2 py-0.5 text-[12px] font-normal text-[var(--n-muted)]">
+                Evaluating…
+              </span>
+            )}
           </div>
           <span className="font-mono text-[12.5px] tabular-nums text-[var(--n-muted)]">
-            Score {report.riskScore}/100
+            {hasScore ? `Score ${score}/100` : 'Scoring…'}
           </span>
         </div>
 
         <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--n-border)]">
-          <div className={`h-full rounded-full ${barColor}`} style={{ width: `${report.riskScore}%` }} />
+          <div
+            className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+            style={{ width: `${hasScore ? score : 25}%` }}
+          />
         </div>
 
-        <div className="mt-3 text-[14.5px] leading-[1.6] text-[var(--n-text)]">
-          <HighlightedRedactedText text={format(report.summary)} vaultLookup={vaultLookup} />
-        </div>
+        {report.summary ? (
+          <div className="mt-3 text-[14.5px] leading-[1.6] text-[var(--n-text)]">
+            <HighlightedRedactedText text={format(report.summary)} vaultLookup={vaultLookup} />
+            {streaming && report.findings.length === 0 && (
+              <span className="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-[var(--n-accent)] align-middle" />
+            )}
+          </div>
+        ) : streaming ? (
+          <div className="mt-3 h-4 w-3/4 animate-pulse rounded bg-[var(--n-border)]" />
+        ) : null}
 
         {report.complianceFrameworks.length > 0 && (
           <div className="mt-3 flex flex-wrap gap-1.5">
@@ -157,68 +178,89 @@ const StructuredAuditView: React.FC<{
       </div>
 
       {/* Findings List */}
-      <div>
-        <h3 className="mb-3 text-[16px] font-semibold tracking-tight text-[var(--n-text)]">
-          Key findings
-        </h3>
-        <div className="space-y-3">
-          {report.findings.map((f, idx) => (
-            <div
-              key={idx}
-              className="border-b border-[var(--n-border)] pb-3 last:border-b-0 last:pb-0"
-            >
-              <div className="mb-1 flex items-start justify-between gap-2">
-                <span className="min-w-0 break-words text-[14.5px] font-medium text-[var(--n-text)]">
-                  <HighlightedRedactedText text={format(f.title)} vaultLookup={vaultLookup} inline />
-                </span>
-                <span
-                  className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${SEVERITY_BADGE[f.severity]}`}
+      {(report.findings.length > 0 || streaming) && (
+        <div>
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h3 className="text-[16px] font-semibold tracking-tight text-[var(--n-text)]">
+              Key findings
+            </h3>
+            {streaming && (
+              <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--n-accent)]">
+                <RefreshCw className="h-3 w-3 animate-spin" />
+                Streaming live…
+              </span>
+            )}
+          </div>
+          {report.findings.length > 0 ? (
+            <div className="space-y-3">
+              {report.findings.map((f, idx) => (
+                <div
+                  key={idx}
+                  className="border-b border-[var(--n-border)] pb-3 last:border-b-0 last:pb-0"
                 >
-                  {f.severity.charAt(0) + f.severity.slice(1).toLowerCase()}
-                </span>
-              </div>
-              <div className="min-w-0 break-words text-[14px] leading-[1.6] text-[var(--n-muted)]">
-                <HighlightedRedactedText text={format(f.detail)} vaultLookup={vaultLookup} />
-              </div>
+                  <div className="mb-1 flex items-start justify-between gap-2">
+                    <span className="min-w-0 break-words text-[14.5px] font-medium text-[var(--n-text)]">
+                      <HighlightedRedactedText text={format(f.title)} vaultLookup={vaultLookup} inline />
+                    </span>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${SEVERITY_BADGE[f.severity]}`}
+                    >
+                      {f.severity.charAt(0) + f.severity.slice(1).toLowerCase()}
+                    </span>
+                  </div>
+                  {f.detail && (
+                    <div className="min-w-0 break-words text-[14px] leading-[1.6] text-[var(--n-muted)]">
+                      <HighlightedRedactedText text={format(f.detail)} vaultLookup={vaultLookup} />
+                    </div>
+                  )}
+                </div>
+              ))}
             </div>
-          ))}
+          ) : (
+            <div className="space-y-2.5">
+              <div className="h-4 w-2/3 animate-pulse rounded bg-[var(--n-border)]" />
+              <div className="h-3.5 w-full animate-pulse rounded bg-[var(--n-border)]/70" />
+            </div>
+          )}
         </div>
-      </div>
+      )}
 
       {/* Interactive Notion To-Do Checklist */}
-      <div>
-        <div className="mb-2.5 flex items-center justify-between">
-          <h3 className="text-[16px] font-semibold tracking-tight text-[var(--n-text)]">
-            Recommended next steps
-          </h3>
-          <span className="font-mono text-[12px] tabular-nums text-[var(--n-muted)]">
-            {completedCount}/{report.remediations.length} done
-          </span>
+      {report.remediations.length > 0 && (
+        <div>
+          <div className="mb-2.5 flex items-center justify-between">
+            <h3 className="text-[16px] font-semibold tracking-tight text-[var(--n-text)]">
+              Recommended next steps
+            </h3>
+            <span className="font-mono text-[12px] tabular-nums text-[var(--n-muted)]">
+              {completedCount}/{report.remediations.length} done
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {report.remediations.map((r, idx) => {
+              const isDone = Boolean(checked[idx]);
+              return (
+                <label
+                  key={idx}
+                  className={`flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-1.5 text-[14.5px] transition hover:bg-[var(--n-surface)] ${
+                    isDone ? 'text-[var(--n-muted)] line-through' : 'text-[var(--n-text)]'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isDone}
+                    onChange={() => setChecked((prev) => ({ ...prev, [idx]: !prev[idx] }))}
+                    className="mt-1 h-4 w-4 rounded accent-[var(--n-accent)]"
+                  />
+                  <div className="flex-1 leading-[1.6]">
+                    <HighlightedRedactedText text={format(r.step)} vaultLookup={vaultLookup} />
+                  </div>
+                </label>
+              );
+            })}
+          </div>
         </div>
-        <div className="space-y-1.5">
-          {report.remediations.map((r, idx) => {
-            const isDone = Boolean(checked[idx]);
-            return (
-              <label
-                key={idx}
-                className={`flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-1.5 text-[14.5px] transition hover:bg-[var(--n-surface)] ${
-                  isDone ? 'text-[var(--n-muted)] line-through' : 'text-[var(--n-text)]'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={isDone}
-                  onChange={() => setChecked((prev) => ({ ...prev, [idx]: !prev[idx] }))}
-                  className="mt-1 h-4 w-4 rounded accent-[var(--n-accent)]"
-                />
-                <div className="flex-1 leading-[1.6]">
-                  <HighlightedRedactedText text={format(r.step)} vaultLookup={vaultLookup} />
-                </div>
-              </label>
-            );
-          })}
-        </div>
-      </div>
+      )}
     </div>
   );
 });
@@ -269,6 +311,7 @@ FollowUpThread.displayName = 'FollowUpThread';
 export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
   ({
     result,
+    streamingAudit = null,
     runMetrics,
     isHistoricalView,
     displayedMarkdown,
@@ -579,6 +622,14 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
                 vaultLookup={effectiveVaultLookup ?? EMPTY_VAULT_LOOKUP}
               />
             </>
+          ) : running && streamingAudit ? (
+            <StructuredAuditView
+              report={streamingAudit}
+              rehydrate={effectiveRehydrate}
+              vault={isHistoricalView ? EMPTY_VAULT : vault}
+              vaultLookup={effectiveVaultLookup ?? EMPTY_VAULT_LOOKUP}
+              streaming
+            />
           ) : displayedMarkdown ? (
             <>
               <RichOutput

@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
+import { getToken, initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
 import { getAI, GoogleAIBackend } from 'firebase/ai';
 
 export const firebaseConfig = {
@@ -36,6 +36,21 @@ export const appCheck = initializeAppCheck(app, {
 });
 
 export const ai = getAI(app, { backend: new GoogleAIBackend() });
+
+let appCheckPrewarmed = false;
+
+/**
+ * Silently warms the reCAPTCHA Enterprise App Check token during browser idle time
+ * so the user's first "Analyze safely" click skips the 1-2s cold token handshake.
+ */
+export function prewarmAppCheck(): void {
+  if (appCheckPrewarmed || typeof window === 'undefined') return;
+  appCheckPrewarmed = true;
+  getToken(appCheck, false).catch(() => {
+    // Allow retry if offline at boot
+    appCheckPrewarmed = false;
+  });
+}
 
 export interface RemoteSettings {
   defaultInferenceMode: string;

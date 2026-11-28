@@ -136,16 +136,16 @@ export async function parseDocumentLocally(file: File): Promise<ParsedDocumentRe
 
     const totalPages = pdf.numPages;
     const pagesToRead = Math.min(totalPages, MAX_PDF_PAGES);
-    const pageTexts: string[] = [];
-
-    for (let p = 1; p <= pagesToRead; p++) {
-      const page = await pdf.getPage(p);
-      const content = await page.getTextContent();
-      const pageBody = reconstructPdfPageText(content.items as RawPdfTextItem[]);
-      if (pageBody) {
-        pageTexts.push(pagesToRead > 1 ? `--- Page ${p} ---\n${pageBody}` : pageBody);
-      }
-    }
+    const extractedChunks = await Promise.all(
+      Array.from({ length: pagesToRead }, async (_, idx) => {
+        const p = idx + 1;
+        const page = await pdf.getPage(p);
+        const content = await page.getTextContent();
+        const pageBody = reconstructPdfPageText(content.items as RawPdfTextItem[]);
+        return pageBody ? (pagesToRead > 1 ? `--- Page ${p} ---\n${pageBody}` : pageBody) : '';
+      })
+    );
+    const pageTexts = extractedChunks.filter(Boolean);
 
     await loadingTask.destroy();
 

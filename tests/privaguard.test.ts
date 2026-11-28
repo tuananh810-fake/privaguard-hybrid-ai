@@ -20,6 +20,7 @@ import {
   isCloudModelCoolingDown,
   isMockNanoEcho,
   markCloudModelStalled,
+  parsePartialStructuredAudit,
   parseStructuredAudit,
   resolveEffectiveCloudModel,
   sanitizeNanoResult,
@@ -35,7 +36,9 @@ import { classifyDroppedFile, getFileExtension, reconstructPdfPageText } from '.
 import {
   buildNanoChunkPlan,
   discoverSemanticEntitiesWithNano,
+  extractCandidateTextForNano,
   filterNanoEntities,
+  hasLikelySemanticEntities,
   NANO_AUTO_SCAN_TIMEOUT_MS,
   NANO_MANUAL_SCAN_TIMEOUT_MS,
   parseNanoEntityResponse,
@@ -1151,4 +1154,110 @@ test('v7.5 Fast Cloud routing & concise structured audit prompt: routes Fast Clo
   assert.ok(prompt.includes('at most 3 top findings'));
   assert.ok(prompt.includes('3 concrete remediation steps'));
   assert.ok(prompt.includes('[SECRET_1]'));
+});
+
+test('v7.6 incremental JSON streaming: parsePartialStructuredAudit emits live fields mid-stream', () => {
+  // Too early -> null
+  assert.equal(parsePartialStructuredAudit('{ "riskLe'), null);
+
+  // Mid-stream: riskLevel + riskScore + incomplete summary string with escaped quote
+  const chunk1 = '{"riskLevel":"CRITICAL","riskScore":94,"summary":"Exposed [SECRET_1] in \\"prod\\" clus';
+  const p1 = parsePartialStructuredAudit(chunk1);
+  assert.ok(p1);
+  assert.equal(p1.riskLevel, 'CRITICAL');
+  assert.equal(p1.riskScore, 94);
+  assert.equal(p1.summary, 'Exposed [SECRET_1] in "prod" clus');
+  assert.equal(p1.findings.length, 0);
+
+  // Mid-stream: frameworks + 1 completed finding + 1 currently streaming finding
+  const chunk2 =
+    '{"riskLevel":"HIGH","riskScore":82,"summary":"Leak found.","complianceFrameworks":["SOC2","GDPR"],"findings":[{"title":"Hardcoded key","severity":"CRITICAL","detail":"[SECRET_1] leaked."},{"title":"PII exposure","severity":"HIGH","detail":"[EMAIL_1] in log';
+  const p2 = parsePartialStructuredAudit(chunk2);
+  assert.ok(p2);
+  assert.deepEqual(p2.complianceFrameworks, ['SOC2', 'GDPR']);
+  assert.equal(p2.findings.length, 2);
+  assert.equal(p2.findings[0].title, 'Hardcoded key');
+  assert.equal(p2.findings[1].title, 'PII exposure');
+  assert.equal(p2.findings[1].detail, '[EMAIL_1] in log');
+
+  // Complete JSON matches full parser
+  const fullJson = JSON.stringify({
+    riskLevel: 'HIGH',
+    riskScore: 82,
+    summary: 'Leak found.',
+    complianceFrameworks: ['SOC2'],
+    findings: [{ title: 'Key leak', severity: 'CRITICAL', detail: '[SECRET_1]' }],
+    remediations: [{ step: 'Rotate [SECRET_1]', priority: 'IMMEDIATE' }],
+  });
+  const p3 = parsePartialStructuredAudit(fullJson);
+  assert.ok(p3);
+  assert.equal(p3.remediations.length, 1);
+  assert.equal(p3.remediations[0].step, 'Rotate [SECRET_1]');
+});
+
+test('v7.6 Smart Nano Delta & fast follow-up gating: filters filler lines and skips Nano on generic questions', () => {
+  // Generic follow-up questions without proper nouns skip Nano completely (< 1ms)
+  assert.equal(hasLikelySemanticEntities('what should I rotate first?'), false);
+  assert.equal(hasLikelySemanticEntities('Summarize the top risk for [EMAIL_1]'), false);
+
+  // Questions with real names/orgs/addresses trigger Nano
+  assert.equal(hasLikelySemanticEntities('Should we notify Nguyễn Minh Khôi at Acme Corp?'), true);
+  assert.equal(hasLikelySemanticEntities('Check địa chỉ 123 Lê Lợi'), true);
+
+  // Long document (> 1800 chars) keeps only entity-bearing lines verbatim
+  const filler = Array.from({ length: 40 }, (_, i) => `log line ${i}: status=ok latency=12ms`).join('\n');
+  const longDoc = `${filler}\nClient: Nguyễn Văn Hùng (Công ty Cổ phần TechVN)\n${filler}`;
+  assert.ok(longDoc.length > 1800);
+  const filtered = extractCandidateTextForNano(longDoc);
+  assert.ok(filtered.includes('Nguyễn Văn Hùng'));
+  assert.ok(filtered.includes('Công ty Cổ phần TechVN'));
+  assert.ok(filtered.length < longDoc.length * 0.5, 'Smart delta should cut >50% of filler text');
+});
+
+test('v7.6 DocumentSession cachedPdf reuse: redactPdfBuffer reuses pre-extracted items without re-parsing', async () => {
+  const { PDFDocument, StandardFonts } = await import('pdf-lib');
+  const srcPdf = await PDFDocument.create();
+  const font = await srcPdf.embedFont(StandardFonts.Helvetica);
+  srcPdf.addPage([612, 792]).drawText('Secret email: ceo@cached-demo.io', { x: 40, y: 720, size: 11, font });
+  const srcBytes = await srcPdf.save();
+
+  let destroyCalled = false;
+  const cachedRes = await redactPdfBuffer(srcBytes, {
+    cachedPdf: {
+      pdfProxy: {
+        numPages: 1,
+        getPage: async () => {
+          throw new Error('Should not re-open page in Node non-canvas path');
+        },
+      },
+      loadingTask: {
+        destroy: async () => {
+          destroyCalled = true;
+        },
+      },
+      bytes: srcBytes,
+      totalPages: 1,
+      pageCount: 1,
+      pageTexts: ['Secret email: ceo@cached-demo.io'],
+      pageItems: [
+        [
+          {
+            str: 'Secret email: ceo@cached-demo.io',
+            transform: [11, 0, 0, 11, 40, 720],
+            width: 210,
+            height: 11,
+          },
+        ],
+      ],
+      fullText: 'Secret email: ceo@cached-demo.io',
+    },
+  });
+
+  assert.equal(destroyCalled, false, 'Shared DocumentSession loadingTask must stay alive for Preview');
+  assert.equal(cachedRes.pagesRedacted, 1);
+  assert.equal(cachedRes.boxesDrawn, 1);
+  assert.equal(cachedRes.analysis.activeVault.length, 1);
+  const pdfAscii = Buffer.from(cachedRes.bytes).toString('latin1');
+  assert.ok(pdfAscii.startsWith('%PDF-'));
+  assert.ok(!pdfAscii.includes('ceo@cached-demo.io'));
 });

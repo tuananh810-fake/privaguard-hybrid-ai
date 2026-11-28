@@ -1,4 +1,4 @@
-const CACHE_NAME = 'privaguard-shell-v7.5.1';
+const CACHE_NAME = 'privaguard-shell-v7.6.0';
 const APP_SHELL_URLS = [
   '/',
   '/index.html',

@@ -1,5 +1,11 @@
 import { getFileExtension } from './documentParser.ts';
 import type { VaultEntry } from './piiVault.ts';
+import type {
+  DocxCachedSession,
+  PdfCachedSession,
+  SharedPdfDocumentProxy,
+  SharedPdfPageProxy,
+} from './documentSession.ts';
 import {
   analyzeWithContextGuard,
   type ContextGuardAnalysis,
@@ -161,6 +167,10 @@ function canRenderCanvasInEnvironment(): boolean {
   return typeof document !== 'undefined' && typeof document.createElement === 'function';
 }
 
+function yieldToMain(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 async function canvasToJpegBytes(canvas: HTMLCanvasElement, quality = 0.9): Promise<Uint8Array> {
   if (typeof canvas.toBlob === 'function') {
     const blob = await new Promise<Blob | null>((resolve) =>
@@ -187,6 +197,7 @@ export async function redactPdfBuffer(
     skipRenderIfClean?: boolean;
     pdfWorkerSrc?: string;
     manualBoxes?: ManualPdfBox[];
+    cachedPdf?: PdfCachedSession;
   } = {}
 ): Promise<{
   bytes: Uint8Array;
@@ -199,58 +210,93 @@ export async function redactPdfBuffer(
   const scale = options.scale ?? 1.6;
   const jpegQuality = options.jpegQuality ?? 0.88;
   const manualBoxes = options.manualBoxes ?? [];
+  const cachedPdf = options.cachedPdf;
   const isBrowserEnv = typeof window !== 'undefined';
   const legacyPdfjsId = 'pdfjs-dist/legacy/build/pdf.mjs';
-  const [{ PDFDocument, StandardFonts, rgb }, pdfjsLib] = await Promise.all([
-    import('pdf-lib'),
-    isBrowserEnv ? import('pdfjs-dist') : import(/* @vite-ignore */ legacyPdfjsId),
-  ]);
 
-  if (options.pdfWorkerSrc) {
-    pdfjsLib.GlobalWorkerOptions.workerSrc = options.pdfWorkerSrc;
-  } else if (isBrowserEnv && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
-    try {
-      const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
-      pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
-    } catch {
-      // ignore in non-Vite / Node test environments
-    }
-  }
+  const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
 
-  const bytesCopy = buffer instanceof Uint8Array ? new Uint8Array(buffer) : new Uint8Array(buffer);
-  const loadingTask = pdfjsLib.getDocument({ data: bytesCopy, useSystemFonts: true });
-  const srcPdf = await loadingTask.promise;
+  let srcPdf: SharedPdfDocumentProxy;
+  let ownedLoadingTask: { destroy: () => Promise<void> } | null = null;
+  let bytesCopy: Uint8Array;
+  let pageCount: number;
+  let pageItemsList: PdfTextSpanItem[][];
+  let pageTexts: string[];
+  let cachedPageProxies: Array<SharedPdfPageProxy | null>;
 
-  const pageCount = Math.min(srcPdf.numPages, maxPages);
+  if (cachedPdf && cachedPdf.pageCount > 0) {
+    // Zero re-parse path: reuse live DocumentSession PDF handle, bytes, and pre-extracted page items!
+    srcPdf = cachedPdf.pdfProxy;
+    bytesCopy = cachedPdf.bytes;
+    pageCount = Math.min(cachedPdf.pageCount, maxPages);
+    pageItemsList = cachedPdf.pageItems.slice(0, pageCount);
+    pageTexts = cachedPdf.pageTexts.slice(0, pageCount);
+    cachedPageProxies = Array.from({ length: pageCount }, () => null);
+  } else {
+    const pdfjsLib = isBrowserEnv
+      ? await import('pdfjs-dist')
+      : await import(/* @vite-ignore */ legacyPdfjsId);
 
-  // Extract text spans across all pages in parallel for 2-3x faster scanning
-  const extractedPages = await Promise.all(
-    Array.from({ length: pageCount }, async (_, idx) => {
-      const page = await srcPdf.getPage(idx + 1);
-      const content = await page.getTextContent();
-      const items: PdfTextSpanItem[] = [];
-      const strings: string[] = [];
-      for (const rawItem of content.items) {
-        if ('str' in rawItem && rawItem.str) {
-          items.push({
-            str: rawItem.str,
-            transform: Array.isArray(rawItem.transform) ? rawItem.transform : [1, 0, 0, 1, 0, 0],
-            width: typeof rawItem.width === 'number' ? rawItem.width : 0,
-            height: typeof rawItem.height === 'number' ? rawItem.height : 0,
-          });
-          strings.push(rawItem.str);
-        }
+    if (options.pdfWorkerSrc) {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = options.pdfWorkerSrc;
+    } else if (isBrowserEnv && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
+      try {
+        const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+        pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
+      } catch {
+        // ignore in non-Vite / Node test environments
       }
-      return {
-        page,
-        items,
-        text: strings.join(' ').replace(/\s{2,}/g, ' ').trim(),
-      };
-    })
-  );
+    }
 
-  const pageItemsList: PdfTextSpanItem[][] = extractedPages.map((ep) => ep.items);
-  const pageTexts: string[] = extractedPages.map((ep) => ep.text);
+    bytesCopy = buffer instanceof Uint8Array ? new Uint8Array(buffer) : new Uint8Array(buffer);
+    const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(bytesCopy), useSystemFonts: true });
+    ownedLoadingTask = loadingTask;
+    srcPdf = (await loadingTask.promise) as unknown as SharedPdfDocumentProxy;
+
+    pageCount = Math.min(srcPdf.numPages, maxPages);
+
+    // Extract text spans across all pages in parallel for 2-3x faster scanning
+    const extractedPages = await Promise.all(
+      Array.from({ length: pageCount }, async (_, idx) => {
+        const page = await srcPdf.getPage(idx + 1);
+        const content = await page.getTextContent();
+        const items: PdfTextSpanItem[] = [];
+        const strings: string[] = [];
+        for (const rawItem of content.items) {
+          if (
+            rawItem &&
+            typeof rawItem === 'object' &&
+            'str' in rawItem &&
+            typeof (rawItem as { str?: unknown }).str === 'string' &&
+            (rawItem as { str: string }).str
+          ) {
+            const ri = rawItem as {
+              str: string;
+              transform?: number[];
+              width?: number;
+              height?: number;
+            };
+            items.push({
+              str: ri.str,
+              transform: Array.isArray(ri.transform) ? ri.transform : [1, 0, 0, 1, 0, 0],
+              width: typeof ri.width === 'number' ? ri.width : 0,
+              height: typeof ri.height === 'number' ? ri.height : 0,
+            });
+            strings.push(ri.str);
+          }
+        }
+        return {
+          page,
+          items,
+          text: strings.join(' ').replace(/\s{2,}/g, ' ').trim(),
+        };
+      })
+    );
+
+    pageItemsList = extractedPages.map((ep) => ep.items);
+    pageTexts = extractedPages.map((ep) => ep.text);
+    cachedPageProxies = extractedPages.map((ep) => ep.page);
+  }
 
   const fullText = pageTexts.filter(Boolean).join('\n\n');
   const analysis = analyzeWithContextGuard(fullText, options);
@@ -261,7 +307,7 @@ export async function redactPdfBuffer(
     analysis.activeVault.length === 0 &&
     manualBoxes.length === 0
   ) {
-    await loadingTask.destroy();
+    if (ownedLoadingTask) await ownedLoadingTask.destroy();
     return {
       bytes: bytesCopy,
       analysis,
@@ -324,7 +370,7 @@ export async function redactPdfBuffer(
       const slice = dirtyIndices.slice(start, start + BATCH_SIZE);
       const batchResults = await Promise.all(
         slice.map(async (pIdx) => {
-          const page = extractedPages[pIdx].page;
+          const page = cachedPageProxies[pIdx] ?? (await srcPdf.getPage(pIdx + 1));
           const baseViewport = page.getViewport({ scale: 1 });
           const renderViewport = page.getViewport({ scale });
           const canvas = document.createElement('canvas');
@@ -391,6 +437,10 @@ export async function redactPdfBuffer(
       for (const item of batchResults) {
         if (item) renderedMap.set(item.pIdx, item);
       }
+      // Yield cooperatively between dirty-page batches so Web App & Chrome Extension tabs never freeze
+      if (start + BATCH_SIZE < dirtyIndices.length) {
+        await yieldToMain();
+      }
     }
 
     for (let pIdx = 0; pIdx < pageCount; pIdx++) {
@@ -427,7 +477,7 @@ export async function redactPdfBuffer(
     }
   }
 
-  await loadingTask.destroy();
+  if (ownedLoadingTask) await ownedLoadingTask.destroy();
   const outBytes = await outPdf.save({ useObjectStreams: false });
 
   return {
@@ -446,7 +496,12 @@ function safeOutputName(originalName: string): string {
 
 export async function redactFileLocally(
   file: File,
-  options: ContextGuardOptions & { pdfWorkerSrc?: string; manualBoxes?: ManualPdfBox[] } = {}
+  options: ContextGuardOptions & {
+    pdfWorkerSrc?: string;
+    manualBoxes?: ManualPdfBox[];
+    cachedPdf?: PdfCachedSession;
+    cachedDocx?: DocxCachedSession;
+  } = {}
 ): Promise<RedactedFileResult> {
   const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const ext = getFileExtension(file.name);
@@ -456,7 +511,7 @@ export async function redactFileLocally(
     ext === 'docx' ||
     mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
   ) {
-    const buffer = await file.arrayBuffer();
+    const buffer = options.cachedDocx?.arrayBuffer ?? (await file.arrayBuffer());
     const res = await redactDocxBuffer(buffer, options);
     const outMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     const blob = new Blob([res.bytes.buffer as ArrayBuffer], { type: outMime });
@@ -472,7 +527,7 @@ export async function redactFileLocally(
   }
 
   if (ext === 'pdf' || mime === 'application/pdf') {
-    const buffer = await file.arrayBuffer();
+    const buffer = options.cachedPdf ? options.cachedPdf.bytes : await file.arrayBuffer();
     const res = await redactPdfBuffer(buffer, options);
     const outMime = 'application/pdf';
     const blob = new Blob([res.bytes.buffer as ArrayBuffer], { type: outMime });
@@ -548,7 +603,12 @@ export async function exportSanitizedDocumentAs(
   rawText: string,
   originalFile: File | null,
   targetFormat: SafeDocumentExportFormat,
-  options: ContextGuardOptions & { pdfWorkerSrc?: string; manualBoxes?: ManualPdfBox[] } = {}
+  options: ContextGuardOptions & {
+    pdfWorkerSrc?: string;
+    manualBoxes?: ManualPdfBox[];
+    cachedPdf?: PdfCachedSession;
+    cachedDocx?: DocxCachedSession;
+  } = {}
 ): Promise<RedactedFileResult> {
   const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
@@ -576,7 +636,7 @@ export async function exportSanitizedDocumentAs(
 
   // Cross-format DOCX -> Redacted PDF (preserves Word headings, tables, bold, lists, images & Unicode, zero PrivaGuard chrome!)
   if (targetFormat === 'pdf' && originalFile && origExt === 'docx') {
-    const buffer = await originalFile.arrayBuffer();
+    const buffer = options.cachedDocx?.arrayBuffer ?? (await originalFile.arrayBuffer());
     const redactedDocx = await redactDocxBuffer(buffer, {
       ...options,
       visualHighlightTokens: false,

@@ -9,7 +9,7 @@ import React, {
   useState,
 } from 'react';
 import { History, KeyRound, Moon, RefreshCw, Settings, ShieldCheck, Sun, X } from 'lucide-react';
-import { loadRemoteSettings, RemoteSettings } from './firebase';
+import { loadRemoteSettings, prewarmAppCheck, RemoteSettings } from './firebase';
 import { SAMPLE_DOCUMENTS } from './data/samples';
 import {
   buildVaultLookup,
@@ -38,17 +38,23 @@ import {
   HybridResponse,
   ModeKey,
   NanoAvailability,
+  PartialStructuredAudit,
   selectPreferredCloudModel,
 } from './services/hybridAI';
 import type { ManualPdfBox, SafeDocumentExportFormat } from './services/fileRedactor';
+import type { DocumentSession } from './services/documentSession';
 import type { NanoDiscoveredEntity, NanoDiscoveryResult } from './services/nanoEntityDiscovery';
-import { classifyDroppedFile, parseDocumentLocally } from './services/documentParser';
+import { classifyDroppedFile } from './services/documentParser';
 import type { SavedAnalysis } from './services/historyStore';
-import { TechDrawer } from './components/TechDrawer';
 import { DocumentInputPanel, InputTabKey } from './components/DocumentInputPanel';
 import { AnalysisOutputPanel, RunMetrics } from './components/AnalysisOutputPanel';
-import { HistoryDrawer } from './components/HistoryStrip';
 
+const TechDrawer = lazy(() =>
+  import('./components/TechDrawer').then((m) => ({ default: m.TechDrawer }))
+);
+const HistoryDrawer = lazy(() =>
+  import('./components/HistoryStrip').then((m) => ({ default: m.HistoryDrawer }))
+);
 const ImageRedactorModal = lazy(() =>
   import('./components/ImageRedactorModal').then((m) => ({ default: m.ImageRedactorModal }))
 );
@@ -96,6 +102,7 @@ export default function App() {
   const [extractingFile, setExtractingFile] = useState(false);
   const [fileMeta, setFileMeta] = useState<string | null>(null);
   const [originalFile, setOriginalFile] = useState<File | null>(null);
+  const [documentSession, setDocumentSession] = useState<DocumentSession | null>(null);
   const [exportingSafeFile, setExportingSafeFile] = useState(false);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
 
@@ -132,6 +139,7 @@ export default function App() {
   const [nanoScanTimedOut, setNanoScanTimedOut] = useState(false);
   const [extraFollowUpVault, setExtraFollowUpVault] = useState<VaultEntry[]>([]);
   const [streamingText, setStreamingText] = useState('');
+  const [streamingAudit, setStreamingAudit] = useState<PartialStructuredAudit | null>(null);
   const [result, setResult] = useState<HybridResponse | null>(null);
   const [runMetrics, setRunMetrics] = useState<RunMetrics | null>(null);
   const [isHistoricalView, setIsHistoricalView] = useState(false);
@@ -168,8 +176,19 @@ export default function App() {
   runningRef.current = running;
   scanningNanoRef.current = scanningNano;
   const rafRef = useRef<number | null>(null);
+  const auditRafRef = useRef<number | null>(null);
+  const userSelectedModeRef = useRef(false);
+  const documentSessionRef = useRef<DocumentSession | null>(null);
   const outputContainerRef = useRef<HTMLDivElement>(null);
   const historyModuleRef = useRef<typeof import('./services/historyStore') | null>(null);
+
+  const replaceDocumentSession = useCallback((next: DocumentSession | null) => {
+    if (documentSessionRef.current && documentSessionRef.current !== next) {
+      documentSessionRef.current.dispose();
+    }
+    documentSessionRef.current = next;
+    setDocumentSession(next);
+  }, []);
 
   const effectiveOnline = isOnline && !simulatedOffline;
   const isLocalhost =
@@ -200,10 +219,11 @@ export default function App() {
     const cfg = await loadRemoteSettings();
     setRemoteSettings(cfg);
     if (
-      cfg.defaultInferenceMode === 'PREFER_ON_DEVICE' ||
-      cfg.defaultInferenceMode === 'ONLY_ON_DEVICE' ||
-      cfg.defaultInferenceMode === 'PREFER_IN_CLOUD' ||
-      cfg.defaultInferenceMode === 'ONLY_IN_CLOUD'
+      !userSelectedModeRef.current &&
+      (cfg.defaultInferenceMode === 'PREFER_ON_DEVICE' ||
+        cfg.defaultInferenceMode === 'ONLY_ON_DEVICE' ||
+        cfg.defaultInferenceMode === 'PREFER_IN_CLOUD' ||
+        cfg.defaultInferenceMode === 'ONLY_IN_CLOUD')
     ) {
       setMode(cfg.defaultInferenceMode);
     }
@@ -231,7 +251,9 @@ export default function App() {
     let unsubFirestore: (() => void) | null = null;
     let cancelled = false;
 
-    const initFirestore = () => {
+    const initIdleServices = () => {
+      // Pre-warm App Check token silently during idle so first cloud click skips 1-2s cold reCAPTCHA wait
+      prewarmAppCheck();
       loadHistoryStore()
         .then((mod) => {
           if (cancelled) return;
@@ -243,7 +265,7 @@ export default function App() {
             (err) => setFirestoreError(err.message)
           );
         })
-        .catch(() => {});
+        .catch(() => { });
     };
 
     const idleWin = window as unknown as {
@@ -254,16 +276,19 @@ export default function App() {
     let timerId: number | null = null;
 
     if (typeof idleWin.requestIdleCallback === 'function') {
-      idleId = idleWin.requestIdleCallback(initFirestore, { timeout: 1200 });
+      idleId = idleWin.requestIdleCallback(initIdleServices, { timeout: 1200 });
     } else {
-      timerId = window.setTimeout(initFirestore, 300);
+      timerId = window.setTimeout(initIdleServices, 300);
     }
 
     return () => {
       cancelled = true;
       abortRef.current?.abort();
       nanoScanAbortRef.current?.abort();
+      documentSessionRef.current?.dispose();
+      documentSessionRef.current = null;
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      if (auditRafRef.current !== null) cancelAnimationFrame(auditRafRef.current);
       if (idleId !== null && typeof idleWin.cancelIdleCallback === 'function') {
         idleWin.cancelIdleCallback(idleId);
       }
@@ -406,6 +431,10 @@ export default function App() {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
+    if (auditRafRef.current !== null) {
+      cancelAnimationFrame(auditRafRef.current);
+      auditRafRef.current = null;
+    }
   }, []);
 
   const scheduleStreamUpdate = useCallback(
@@ -419,12 +448,21 @@ export default function App() {
     []
   );
 
+  const scheduleAuditUpdate = useCallback((partial: PartialStructuredAudit | null) => {
+    if (auditRafRef.current !== null) cancelAnimationFrame(auditRafRef.current);
+    auditRafRef.current = requestAnimationFrame(() => {
+      setStreamingAudit(partial);
+      auditRafRef.current = null;
+    });
+  }, []);
+
   const handleStop = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
     cancelPendingStreamFrame();
     setRunning(false);
     setFollowUpRunning(false);
+    setStreamingAudit(null);
   }, [cancelPendingStreamFrame]);
 
   const handleRawTextChange = useCallback((val: string) => {
@@ -461,6 +499,7 @@ export default function App() {
       setRawText(content);
       setFileMeta(null);
       setOriginalFile(null);
+      replaceDocumentSession(null);
       setIgnoredValues([]);
       setManualPdfBoxes([]);
       setInputTab((tab) => (tab === 'preview' ? 'original' : tab));
@@ -468,6 +507,7 @@ export default function App() {
       setRunMetrics(null);
       setResult(null);
       setStreamingText('');
+      setStreamingAudit(null);
       setFollowUps([]);
       setExtraFollowUpVault([]);
       setFollowUpStreaming('');
@@ -475,7 +515,7 @@ export default function App() {
       setSavedNotice(null);
       setExportNotice(null);
     },
-    [cancelPendingStreamFrame]
+    [cancelPendingStreamFrame, replaceDocumentSession]
   );
 
   const handleToggleCategory = useCallback((key: PiiCategory) => {
@@ -490,6 +530,7 @@ export default function App() {
   }, []);
 
   const handleQuickModeChange = useCallback((nextMode: ModeKey) => {
+    userSelectedModeRef.current = true;
     setMode(nextMode);
     if (nextMode !== 'ONLY_ON_DEVICE') {
       setSimulatedOffline(false);
@@ -650,9 +691,11 @@ export default function App() {
       setExtractingFile(true);
       setErrorMsg(null);
       try {
-        const parsed = await parseDocumentLocally(file);
-        setRawText(parsed.text);
-        setFileMeta(parsed.meta);
+        const { openDocumentSession } = await import('./services/documentSession');
+        const session = await openDocumentSession(file);
+        replaceDocumentSession(session);
+        setRawText(session.text);
+        setFileMeta(session.meta);
         setOriginalFile(file);
         setIgnoredValues([]);
         setManualPdfBoxes([]);
@@ -660,6 +703,7 @@ export default function App() {
         setRunMetrics(null);
         setResult(null);
         setStreamingText('');
+        setStreamingAudit(null);
         setFollowUps([]);
         setExtraFollowUpVault([]);
         setFollowUpStreaming('');
@@ -672,7 +716,7 @@ export default function App() {
         setExtractingFile(false);
       }
     },
-    [cancelPendingStreamFrame]
+    [cancelPendingStreamFrame, replaceDocumentSession]
   );
 
   const processImageFile = useCallback((file: File) => {
@@ -739,6 +783,7 @@ export default function App() {
     setRunMetrics(null);
     setResult(null);
     setStreamingText('');
+    setStreamingAudit(null);
     setFollowUps([]);
     setExtraFollowUpVault([]);
     setFollowUpStreaming('');
@@ -793,23 +838,31 @@ export default function App() {
         }
       }
 
-      const manualTerms: TaggedSensitiveTerm[] = customTerms
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .map((text) => ({ text, source: 'manual', category: 'CUSTOM' }));
-      const nanoTerms: TaggedSensitiveTerm[] = discovered.map((e) => ({
-        text: e.text,
-        source: 'nano',
-        category: e.type,
-      }));
-      const finalContext = analyzeWithContextGuard(rawText, {
-        extraSensitiveTerms: [...nanoTerms, ...manualTerms],
-        enabledCategories: categories,
-        smartContextGuard,
-        ignoredValues,
-      });
-      const finalRedaction = contextAnalysisToRedaction(finalContext);
+      const canReuseMemoizedRedaction =
+        rawText === deferredRawText &&
+        discovered.length === aiDiscoveredEntities.length &&
+        discovered.every((d, idx) => d.text === aiDiscoveredEntities[idx]?.text);
+
+      let finalRedaction = redaction;
+      if (!canReuseMemoizedRedaction) {
+        const manualTerms: TaggedSensitiveTerm[] = customTerms
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((text) => ({ text, source: 'manual', category: 'CUSTOM' }));
+        const nanoTerms: TaggedSensitiveTerm[] = discovered.map((e) => ({
+          text: e.text,
+          source: 'nano',
+          category: e.type,
+        }));
+        const finalContext = analyzeWithContextGuard(rawText, {
+          extraSensitiveTerms: [...nanoTerms, ...manualTerms],
+          enabledCategories: categories,
+          smartContextGuard,
+          ignoredValues,
+        });
+        finalRedaction = contextAnalysisToRedaction(finalContext);
+      }
 
       const prompt = buildTaskPrompt(finalRedaction.redactedText, task, Boolean(attachedImage));
       const useStructuredAudit = task === 'risk_audit' && effectiveMode !== 'ONLY_ON_DEVICE';
@@ -825,7 +878,12 @@ export default function App() {
         controller.signal,
         remoteSettings.systemPromptStyle,
         useStructuredAudit,
-        nanoStatus === 'available'
+        nanoStatus === 'available',
+        useStructuredAudit
+          ? (partialAudit) => {
+              if (!controller.signal.aborted) scheduleAuditUpdate(partialAudit);
+            }
+          : undefined
       );
 
       if (!controller.signal.aborted) {
@@ -842,10 +900,11 @@ export default function App() {
         const rawPiiBytesSent = isLocalOnlyRun
           ? 0
           : computeRawPiiBytes(
-              findLeakedOriginals(finalRedaction.redactedText, finalRedaction.vault)
-            );
+            findLeakedOriginals(finalRedaction.redactedText, finalRedaction.vault)
+          );
 
         cancelPendingStreamFrame();
+        setStreamingAudit(null);
         setResult(aiRes);
         setRunMetrics({
           sourceCounts: finalRedaction.sourceCounts,
@@ -861,6 +920,7 @@ export default function App() {
       }
     } catch (err) {
       cancelPendingStreamFrame();
+      setStreamingAudit(null);
       if (err instanceof DOMException && err.name === 'AbortError') return;
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -871,6 +931,9 @@ export default function App() {
     }
   }, [
     rawText,
+    deferredRawText,
+    aiDiscoveredEntities,
+    redaction,
     effectiveOnline,
     mode,
     nanoStatus,
@@ -884,6 +947,7 @@ export default function App() {
     remoteSettings.systemPromptStyle,
     cancelPendingStreamFrame,
     scheduleStreamUpdate,
+    scheduleAuditUpdate,
   ]);
 
   useEffect(() => {
@@ -916,23 +980,28 @@ export default function App() {
         let mergedTerms: TaggedSensitiveTerm[] = taggedTerms;
         if (nanoStatus === 'available' && rawQuestion.trim()) {
           try {
-            const regexOnly = redactLocally(rawQuestion, [], categories, combinedVault);
-            const { discoverSemanticEntitiesWithNano, NANO_FOLLOWUP_SCAN_TIMEOUT_MS } = await import(
-              './services/nanoEntityDiscovery'
-            );
-            const localScan = await discoverSemanticEntitiesWithNano(rawQuestion, {
-              alreadyMaskedByRegex: regexOnly.vault.map((v) => v.original),
-              timeoutMs: NANO_FOLLOWUP_SCAN_TIMEOUT_MS,
-              signal: controller.signal,
-            });
-            if (controller.signal.aborted) return;
-            if (localScan.entities.length > 0) {
-              const followUpNanoTerms: TaggedSensitiveTerm[] = localScan.entities.map((e) => ({
-                text: e.text,
-                source: 'nano',
-                category: e.type,
-              }));
-              mergedTerms = [...followUpNanoTerms, ...taggedTerms];
+            const regexOnly = redactLocally(rawQuestion, taggedTerms, categories, combinedVault);
+            const {
+              discoverSemanticEntitiesWithNano,
+              hasLikelySemanticEntities,
+              NANO_FOLLOWUP_SCAN_TIMEOUT_MS,
+            } = await import('./services/nanoEntityDiscovery');
+            // Skip blocking Nano scan on generic follow-up questions with no unmasked proper nouns (< 1ms shield!)
+            if (hasLikelySemanticEntities(regexOnly.redactedText)) {
+              const localScan = await discoverSemanticEntitiesWithNano(rawQuestion, {
+                alreadyMaskedByRegex: regexOnly.vault.map((v) => v.original),
+                timeoutMs: NANO_FOLLOWUP_SCAN_TIMEOUT_MS,
+                signal: controller.signal,
+              });
+              if (controller.signal.aborted) return;
+              if (localScan.entities.length > 0) {
+                const followUpNanoTerms: TaggedSensitiveTerm[] = localScan.entities.map((e) => ({
+                  text: e.text,
+                  source: 'nano',
+                  category: e.type,
+                }));
+                mergedTerms = [...followUpNanoTerms, ...taggedTerms];
+              }
             }
           } catch {
             // Non-blocking fallback to regex + existing terms on Nano error/timeout
@@ -1094,7 +1163,7 @@ export default function App() {
     (id: string) => {
       loadHistoryStore()
         .then((mod) => mod.deleteSavedAnalysis(id))
-        .catch(() => {});
+        .catch(() => { });
     },
     [loadHistoryStore]
   );
@@ -1121,10 +1190,11 @@ export default function App() {
   const handleClearFileMeta = useCallback(() => {
     setFileMeta(null);
     setOriginalFile(null);
+    replaceDocumentSession(null);
     setIgnoredValues([]);
     setManualPdfBoxes([]);
     setInputTab((tab) => (tab === 'preview' ? 'original' : tab));
-  }, []);
+  }, [replaceDocumentSession]);
 
   const handleExportSafeDocument = useCallback(
     async (format: SafeDocumentExportFormat) => {
@@ -1134,12 +1204,18 @@ export default function App() {
       setExportNotice(null);
       try {
         const { exportSanitizedDocumentAs } = await import('./services/fileRedactor');
+        const activeSession =
+          documentSessionRef.current && documentSessionRef.current.file === originalFile
+            ? documentSessionRef.current
+            : null;
         const redacted = await exportSanitizedDocumentAs(rawText, originalFile, format, {
           extraSensitiveTerms: taggedTerms,
           enabledCategories: categories,
           smartContextGuard,
           ignoredValues,
           manualBoxes: manualPdfBoxes,
+          cachedPdf: activeSession?.pdf,
+          cachedDocx: activeSession?.docx,
         });
         const url = URL.createObjectURL(redacted.blob);
         const a = document.createElement('a');
@@ -1233,9 +1309,8 @@ export default function App() {
               className="inline-flex items-center gap-2 rounded-md px-2.5 py-1 text-[12.5px] text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
             >
               <span
-                className={`h-2 w-2 rounded-full ${
-                  effectiveOnline ? 'bg-[var(--n-accent)]' : 'bg-[var(--n-warn)]'
-                }`}
+                className={`h-2 w-2 rounded-full ${effectiveOnline ? 'bg-[var(--n-accent)]' : 'bg-[var(--n-warn)]'
+                  }`}
               />
               <span className="hidden sm:inline">
                 {simulatedOffline
@@ -1331,6 +1406,7 @@ export default function App() {
             fileMeta={fileMeta}
             onClearFileMeta={handleClearFileMeta}
             originalFile={originalFile}
+            documentSession={documentSession}
             inputTab={inputTab}
             onInputTabChange={setInputTab}
             redaction={redaction}
@@ -1376,6 +1452,7 @@ export default function App() {
           <div ref={outputContainerRef} className="flex min-w-0 flex-col lg:h-full lg:min-h-0">
             <AnalysisOutputPanel
               result={result}
+              streamingAudit={streamingAudit}
               runMetrics={runMetrics}
               isHistoricalView={isHistoricalView}
               displayedMarkdown={displayedMarkdown}
@@ -1410,37 +1487,41 @@ export default function App() {
 
       {/* Slide-Over Saved Reports Drawer */}
       {showHistoryDrawer && (
-        <HistoryDrawer
-          history={history}
-          firestoreError={firestoreError}
-          onSelect={handleSelectHistory}
-          onDelete={handleDeleteHistory}
-          onClose={() => setShowHistoryDrawer(false)}
-        />
+        <Suspense fallback={null}>
+          <HistoryDrawer
+            history={history}
+            firestoreError={firestoreError}
+            onSelect={handleSelectHistory}
+            onDelete={handleDeleteHistory}
+            onClose={() => setShowHistoryDrawer(false)}
+          />
+        </Suspense>
       )}
 
       {/* Slide-Over Privacy & Technical Settings */}
       {showTechDrawer && (
-        <TechDrawer
-          mode={mode}
-          onModeChange={setMode}
-          cloudModelPref={cloudModelPref}
-          onCloudModelPrefChange={handleCloudModelPrefChange}
-          simulatedOffline={simulatedOffline}
-          onToggleSimulatedOffline={() => setSimulatedOffline((v) => !v)}
-          nanoStatus={nanoStatus}
-          isLocalhost={isLocalhost}
-          onOpenDebugModal={() => setShowDebugModal(true)}
-          remoteSettings={remoteSettings}
-          onRefreshRemoteConfig={refreshRemoteConfig}
-          categories={categories}
-          onToggleCategory={handleToggleCategory}
-          customTerms={customTerms}
-          onCustomTermsChange={setCustomTerms}
-          redaction={redaction}
-          lastResult={result}
-          onClose={() => setShowTechDrawer(false)}
-        />
+        <Suspense fallback={null}>
+          <TechDrawer
+            mode={mode}
+            onModeChange={handleQuickModeChange}
+            cloudModelPref={cloudModelPref}
+            onCloudModelPrefChange={handleCloudModelPrefChange}
+            simulatedOffline={simulatedOffline}
+            onToggleSimulatedOffline={() => setSimulatedOffline((v) => !v)}
+            nanoStatus={nanoStatus}
+            isLocalhost={isLocalhost}
+            onOpenDebugModal={() => setShowDebugModal(true)}
+            remoteSettings={remoteSettings}
+            onRefreshRemoteConfig={refreshRemoteConfig}
+            categories={categories}
+            onToggleCategory={handleToggleCategory}
+            customTerms={customTerms}
+            onCustomTermsChange={setCustomTerms}
+            redaction={redaction}
+            lastResult={result}
+            onClose={() => setShowTechDrawer(false)}
+          />
+        </Suspense>
       )}
 
       {/* Lazy-loaded Image Redactor Modal */}

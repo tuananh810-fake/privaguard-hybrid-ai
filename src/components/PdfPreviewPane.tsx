@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, PenSquare, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import type { VaultEntry } from '../services/piiVault';
+import type { DocumentSession, SharedPdfDocumentProxy } from '../services/documentSession';
 import {
   matchPdfTextItemsToVault,
   type ManualPdfBox,
@@ -11,6 +12,7 @@ export type PreviewVisualMode = 'leaks' | 'redacted';
 
 interface PdfPreviewPaneProps {
   file: File;
+  session?: DocumentSession | null;
   vault: VaultEntry[];
   visualMode: PreviewVisualMode;
   manualBoxes: ManualPdfBox[];
@@ -48,8 +50,21 @@ interface RenderedBasePage {
 
 const INITIAL_PREVIEW_PAGES = 4;
 
+async function canvasToPreviewUrl(canvas: HTMLCanvasElement, quality = 0.86): Promise<{ url: string; isObjectUrl: boolean }> {
+  if (typeof canvas.toBlob === 'function') {
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', quality)
+    );
+    if (blob) {
+      return { url: URL.createObjectURL(blob), isObjectUrl: true };
+    }
+  }
+  return { url: canvas.toDataURL('image/jpeg', quality), isObjectUrl: false };
+}
+
 export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
   file,
+  session = null,
   vault,
   visualMode,
   manualBoxes,
@@ -61,6 +76,7 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
   const [totalPages, setTotalPages] = useState(0);
   const [maxToShow, setMaxToShow] = useState(INITIAL_PREVIEW_PAGES);
   const [loading, setLoading] = useState(true);
+  const [renderingMore, setRenderingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [drawMode, setDrawMode] = useState(false);
   const [selectedLeak, setSelectedLeak] = useState<{
@@ -80,34 +96,89 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
   } | null>(null);
 
   const pageRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const objectUrlsRef = useRef<string[]>([]);
+  const renderedPagesRef = useRef<RenderedBasePage[]>([]);
+  const activeFileRef = useRef<File | null>(null);
+
+  const revokeAllObjectUrls = () => {
+    for (const u of objectUrlsRef.current) {
+      try {
+        URL.revokeObjectURL(u);
+      } catch {
+        // ignore revoke errors
+      }
+    }
+    objectUrlsRef.current = [];
+  };
+
+  useEffect(() => {
+    return () => {
+      revokeAllObjectUrls();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeFileRef.current !== file) {
+      activeFileRef.current = file;
+      revokeAllObjectUrls();
+      renderedPagesRef.current = [];
+      setBasePages([]);
+      setMaxToShow(INITIAL_PREVIEW_PAGES);
+      setTotalPages(session?.file === file && session.pdf ? session.pdf.totalPages : 0);
+      setSelectedLeak(null);
+      setError(null);
+      setLoading(true);
+    }
+  }, [file, session]);
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    let standaloneTask: { destroy: () => Promise<void> } | null = null;
+
+    const alreadyRenderedCount = renderedPagesRef.current.length;
+    const sharedPdf = session?.file === file ? session.pdf : undefined;
+    if (sharedPdf && alreadyRenderedCount >= Math.min(sharedPdf.totalPages, maxToShow)) {
+      setLoading(false);
+      setRenderingMore(false);
+      return;
+    }
+
+    if (alreadyRenderedCount === 0) {
+      setLoading(true);
+    } else {
+      setRenderingMore(true);
+    }
     setError(null);
-    setSelectedLeak(null);
 
     void (async () => {
       try {
-        const [pdfjsLib, workerMod] = await Promise.all([
-          import('pdfjs-dist'),
-          import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
-        ]);
-        pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
+        let pdf: SharedPdfDocumentProxy;
+        if (sharedPdf) {
+          pdf = sharedPdf.pdfProxy;
+        } else {
+          const [pdfjsLib, workerMod] = await Promise.all([
+            import('pdfjs-dist'),
+            import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+          ]);
+          if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
+            pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
+          }
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const loadingTask = pdfjsLib.getDocument({ data: bytes, useSystemFonts: true });
+          standaloneTask = loadingTask;
+          pdf = (await loadingTask.promise) as unknown as SharedPdfDocumentProxy;
+        }
 
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const loadingTask = pdfjsLib.getDocument({ data: bytes });
-        const pdf = await loadingTask.promise;
         if (cancelled) {
-          await loadingTask.destroy();
+          if (standaloneTask) await standaloneTask.destroy();
           return;
         }
 
         setTotalPages(pdf.numPages);
-        const count = Math.min(pdf.numPages, maxToShow);
-        const rendered: RenderedBasePage[] = [];
+        const targetCount = Math.min(pdf.numPages, maxToShow);
+        const startPage = Math.max(1, renderedPagesRef.current.length + 1);
 
-        for (let p = 1; p <= count; p++) {
+        for (let p = startPage; p <= targetCount; p++) {
           if (cancelled) break;
           const page = await pdf.getPage(p);
           const viewport = page.getViewport({ scale: 1.35 });
@@ -120,17 +191,36 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+          if (cancelled) break;
 
-          const content = await page.getTextContent();
-          const items: PdfTextSpanItem[] = [];
-          for (const rawItem of content.items) {
-            if ('str' in rawItem && rawItem.str) {
-              items.push({
-                str: rawItem.str,
-                transform: Array.isArray(rawItem.transform) ? rawItem.transform : [1, 0, 0, 1, 0, 0],
-                width: typeof rawItem.width === 'number' ? rawItem.width : 0,
-                height: typeof rawItem.height === 'number' ? rawItem.height : 0,
-              });
+          // Zero-duplicate text extraction: reuse pre-extracted page items from DocumentSession!
+          let items: PdfTextSpanItem[];
+          if (sharedPdf && sharedPdf.pageItems[p - 1]) {
+            items = sharedPdf.pageItems[p - 1];
+          } else {
+            const content = await page.getTextContent();
+            items = [];
+            for (const rawItem of content.items) {
+              if (
+                rawItem &&
+                typeof rawItem === 'object' &&
+                'str' in rawItem &&
+                typeof (rawItem as { str?: unknown }).str === 'string' &&
+                (rawItem as { str: string }).str
+              ) {
+                const ri = rawItem as {
+                  str: string;
+                  transform?: number[];
+                  width?: number;
+                  height?: number;
+                };
+                items.push({
+                  str: ri.str,
+                  transform: Array.isArray(ri.transform) ? ri.transform : [1, 0, 0, 1, 0, 0],
+                  width: typeof ri.width === 'number' ? ri.width : 0,
+                  height: typeof ri.height === 'number' ? ri.height : 0,
+                });
+              }
             }
           }
 
@@ -151,25 +241,47 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
             };
           };
 
-          rendered.push({
+          // Async non-blocking JPEG encoding + ObjectURL (never blocks main thread like toDataURL)
+          const { url, isObjectUrl } = await canvasToPreviewUrl(canvas, 0.86);
+          if (cancelled) {
+            if (isObjectUrl) URL.revokeObjectURL(url);
+            break;
+          }
+          if (isObjectUrl) objectUrlsRef.current.push(url);
+
+          const renderedPage: RenderedBasePage = {
             pageNum: p,
-            dataUrl: canvas.toDataURL('image/jpeg', 0.88),
+            dataUrl: url,
             width: vpW,
             height: vpH,
             items,
             toPercentRect,
-          });
+          };
+
+          // Stream each page immediately into the DOM so Page 1 paints in ~100ms
+          renderedPagesRef.current = [...renderedPagesRef.current, renderedPage];
+          setBasePages(renderedPagesRef.current);
+          setLoading(false);
+
+          // Yield between pages so browser stays responsive at 60 FPS
+          if (p < targetCount) {
+            await new Promise<void>((r) => setTimeout(r, 0));
+          }
         }
 
-        await loadingTask.destroy();
+        if (standaloneTask) await standaloneTask.destroy();
         if (!cancelled) {
-          setBasePages(rendered);
           setLoading(false);
+          setRenderingMore(false);
         }
       } catch (err) {
+        if (standaloneTask) {
+          standaloneTask.destroy().catch(() => {});
+        }
         if (!cancelled) {
           setError(err instanceof Error ? err.message : 'Unable to preview PDF pages.');
           setLoading(false);
+          setRenderingMore(false);
         }
       }
     })();
@@ -177,7 +289,7 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [file, maxToShow]);
+  }, [file, session, maxToShow]);
 
   const vaultByToken = useMemo(() => {
     const map = new Map<string, VaultEntry>();
@@ -484,7 +596,14 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
         );
       })}
 
-      {totalPages > basePages.length && (
+      {renderingMore && (
+        <div className="flex items-center justify-center gap-2 py-1.5 text-[12px] text-[var(--n-muted)]">
+          <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--n-accent)]" />
+          Rendering next page…
+        </div>
+      )}
+
+      {totalPages > basePages.length && !renderingMore && (
         <button
           type="button"
           onClick={() => setMaxToShow((n) => n + 4)}

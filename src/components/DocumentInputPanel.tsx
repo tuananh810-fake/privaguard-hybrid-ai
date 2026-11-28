@@ -20,6 +20,7 @@ import { SAMPLE_DOCUMENTS } from '../data/samples';
 import { AnalysisTask, AttachedImage, ModeKey, NanoAvailability } from '../services/hybridAI';
 import { RedactionResult, VaultEntry } from '../services/piiVault';
 import type { ManualPdfBox } from '../services/fileRedactor';
+import type { DocumentSession } from '../services/documentSession';
 import { HighlightedRedactedText } from './RichOutput';
 
 const DocumentPreviewPane = lazy(() =>
@@ -52,6 +53,7 @@ interface DocumentInputPanelProps {
   fileMeta: string | null;
   onClearFileMeta: () => void;
   originalFile?: File | null;
+  documentSession?: DocumentSession | null;
   inputTab: InputTabKey;
   onInputTabChange: (tab: InputTabKey) => void;
   redaction: RedactionResult;
@@ -147,6 +149,7 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
     fileMeta,
     onClearFileMeta,
     originalFile = null,
+    documentSession = null,
     inputTab,
     onInputTabChange,
     redaction,
@@ -739,6 +742,7 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
             >
               <DocumentPreviewPane
                 file={originalFile}
+                documentSession={documentSession}
                 rawText={rawText}
                 vault={redaction.vault}
                 ignoredValues={ignoredValues}

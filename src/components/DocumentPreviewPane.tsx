@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useMemo, useState } from 'react';
 import { Eye, EyeOff, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react';
 import type { VaultEntry } from '../services/piiVault';
 import type { ManualPdfBox } from '../services/fileRedactor';
+import type { DocumentSession } from '../services/documentSession';
 import { getFileExtension } from '../services/documentParser';
 import { parseCsvRows } from '../services/lightFileRedactor';
 import { markdownToSafeHtml } from '../services/richPdfRenderer';
@@ -14,6 +15,7 @@ const PdfPreviewPane = lazy(() =>
 
 interface DocumentPreviewPaneProps {
   file: File;
+  documentSession?: DocumentSession | null;
   rawText: string;
   vault: VaultEntry[];
   ignoredValues: string[];
@@ -90,6 +92,7 @@ InlineCellText.displayName = 'InlineCellText';
 
 export const DocumentPreviewPane: React.FC<DocumentPreviewPaneProps> = ({
   file,
+  documentSession = null,
   rawText,
   vault,
   ignoredValues,
@@ -206,6 +209,7 @@ export const DocumentPreviewPane: React.FC<DocumentPreviewPaneProps> = ({
           >
             <PdfPreviewPane
               file={file}
+              session={documentSession}
               vault={vault}
               visualMode={visualMode}
               manualBoxes={manualPdfBoxes}
@@ -217,6 +221,7 @@ export const DocumentPreviewPane: React.FC<DocumentPreviewPaneProps> = ({
         ) : kind === 'docx' ? (
           <DocxPreviewPane
             file={file}
+            session={documentSession}
             vault={vault}
             visualMode={visualMode}
             onAddManualTerm={onAddManualTerm}
