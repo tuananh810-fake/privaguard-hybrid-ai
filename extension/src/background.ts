@@ -1,4 +1,5 @@
 import { adjudicateAmbiguousWithNano, type ClassifiedEntity } from '../../src/services/sensitivityEngine';
+import { safeSendMessage } from './runtimeBridge';
 
 export interface ExtensionSettings {
   enabled: boolean;
@@ -18,6 +19,9 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
 };
 
 const VALID_TYPES = new Set<DiscoveredEntity['type']>(['PERSON', 'ORG', 'ADDRESS', 'LOCATION']);
+
+let cachedNanoStatus: { value: { available: boolean; status: string }; expiresAt: number } | null = null;
+const NANO_STATUS_TTL_MS = 5 * 60_000;
 
 async function getSettings(): Promise<ExtensionSettings> {
   try {
@@ -47,24 +51,35 @@ async function saveSettings(patch: Partial<ExtensionSettings>): Promise<Extensio
   return next;
 }
 
+type ChromeLanguageModelSession = {
+  prompt: (text: string, opts?: { signal?: AbortSignal }) => Promise<string>;
+  clone?: () => Promise<ChromeLanguageModelSession>;
+  destroy?: () => void;
+};
+
 type ChromeLanguageModelApi = {
   availability?: (opts?: unknown) => Promise<string>;
-  create?: (opts?: unknown) => Promise<{
-    prompt: (text: string, opts?: { signal?: AbortSignal }) => Promise<string>;
-    destroy?: () => void;
-  }>;
+  create?: (opts?: unknown) => Promise<ChromeLanguageModelSession>;
 };
+
+let warmNanoBaseSession: ChromeLanguageModelSession | null = null;
 
 function getLanguageModelApi(): ChromeLanguageModelApi | null {
   const g = globalThis as unknown as { LanguageModel?: ChromeLanguageModelApi };
   return g.LanguageModel ?? null;
 }
 
-async function checkNanoStatus(): Promise<{ available: boolean; status: string }> {
+async function checkNanoStatus(forceRefresh = false): Promise<{ available: boolean; status: string }> {
+  const now = Date.now();
+  if (!forceRefresh && cachedNanoStatus && now < cachedNanoStatus.expiresAt) {
+    return cachedNanoStatus.value;
+  }
   try {
     const lm = getLanguageModelApi();
     if (!lm?.availability) {
-      return { available: false, status: 'unavailable' };
+      const value = { available: false, status: 'unavailable' };
+      cachedNanoStatus = { value, expiresAt: now + NANO_STATUS_TTL_MS };
+      return value;
     }
     let status = '';
     try {
@@ -74,16 +89,22 @@ async function checkNanoStatus(): Promise<{ available: boolean; status: string }
     } catch {
       status = (await lm.availability()).toLowerCase();
     }
-    return {
+    const value = {
       available: status === 'available' || status === 'readily',
       status,
     };
+    cachedNanoStatus = { value, expiresAt: now + NANO_STATUS_TTL_MS };
+    return value;
   } catch {
     return { available: false, status: 'unavailable' };
   }
 }
 
-function parseDiscoveredEntities(rawOutput: string, sourceText: string, alreadyMasked: string[]): DiscoveredEntity[] {
+function parseDiscoveredEntities(
+  rawOutput: string,
+  sourceText: string,
+  alreadyMasked: string[]
+): DiscoveredEntity[] {
   const fenced = rawOutput.trim().match(/```(?:json)?\s*([\s\S]*?)```/i);
   let candidate = fenced ? fenced[1].trim() : rawOutput.trim();
   const start = candidate.indexOf('[');
@@ -105,7 +126,6 @@ function parseDiscoveredEntities(rawOutput: string, sourceText: string, alreadyM
       const text = obj.text.trim();
       const type = obj.type.trim().toUpperCase() as DiscoveredEntity['type'];
       if (text.length < 2 || text.length > 80 || !VALID_TYPES.has(type)) continue;
-      // Verbatim anti-hallucination guard: must appear verbatim in sourceText
       if (!sourceText.includes(text)) continue;
       const key = text.toLowerCase();
       if (maskedSet.has(key) || seen.has(key)) continue;
@@ -116,6 +136,22 @@ function parseDiscoveredEntities(rawOutput: string, sourceText: string, alreadyM
   } catch {
     return [];
   }
+}
+
+async function getOrCreateNanoBaseSession(lm: ChromeLanguageModelApi): Promise<ChromeLanguageModelSession | null> {
+  if (warmNanoBaseSession) return warmNanoBaseSession;
+  if (!lm.create) return null;
+  warmNanoBaseSession = await lm.create({
+    expectedOutputs: [{ type: 'text', languages: ['en'] }],
+    initialPrompts: [
+      {
+        role: 'system',
+        content:
+          'Extract private PERSON names, private ORG names, and street ADDRESSES from the text. Skip public famous figures, generic placeholders (John Doe, Nguyen Van A), and technical terms. Reply ONLY with a JSON array: [{"text":"exact substring","type":"PERSON|ORG|ADDRESS|LOCATION"}].',
+      },
+    ],
+  });
+  return warmNanoBaseSession;
 }
 
 async function discoverSemanticEntitiesLocal(
@@ -136,50 +172,81 @@ async function discoverSemanticEntitiesLocal(
     controller.abort();
   }, timeoutMs);
 
-  let session: { prompt: (text: string, opts?: { signal?: AbortSignal }) => Promise<string>; destroy?: () => void } | null = null;
+  let runSession: ChromeLanguageModelSession | null = null;
+  let shouldDestroyRun = false;
   try {
-    session = await lm.create({
-      expectedOutputs: [{ type: 'text', languages: ['en'] }],
-      initialPrompts: [
-        {
-          role: 'system',
-          content:
-            'Extract private PERSON names, private ORG names, and street ADDRESSES from the text. Skip public famous figures, generic placeholders (John Doe, Nguyen Van A), and technical terms. Reply ONLY with a JSON array: [{"text":"exact substring","type":"PERSON|ORG|ADDRESS|LOCATION"}].',
-        },
-      ],
-    });
-    const out = await session.prompt(rawText.slice(0, 1800), { signal: controller.signal });
+    const base = await getOrCreateNanoBaseSession(lm);
+    if (!base) return { entities: [], usedNano: false, timedOut: false };
+    if (typeof base.clone === 'function') {
+      runSession = await base.clone();
+      shouldDestroyRun = true;
+    } else {
+      runSession = base;
+    }
+    const out = await runSession.prompt(rawText.slice(0, 1800), { signal: controller.signal });
     const entities = parseDiscoveredEntities(out, rawText, alreadyMasked);
     return { entities, usedNano: true, timedOut: false };
   } catch {
+    try {
+      warmNanoBaseSession?.destroy?.();
+    } catch {
+      // ignore
+    }
+    warmNanoBaseSession = null;
     return { entities: [], usedNano: false, timedOut };
   } finally {
     clearTimeout(timer);
-    try {
-      session?.destroy?.();
-    } catch {
-      // ignore
+    if (shouldDestroyRun) {
+      try {
+        runSession?.destroy?.();
+      } catch {
+        // ignore
+      }
     }
   }
 }
 
+let offscreenCreating: Promise<void> | null = null;
+
 async function ensureOffscreenDocument(): Promise<void> {
+  if (offscreenCreating) return offscreenCreating;
+
+  offscreenCreating = (async () => {
+    try {
+      const existing = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+      if (existing.length > 0) return;
+    } catch {
+      // Fallback if getContexts unavailable
+    }
+    try {
+      await chrome.offscreen.createDocument({
+        url: 'offscreen.html',
+        reasons: ['DOM_PARSER'],
+        justification:
+          'Render PDF pages to local Canvas and strip hidden text streams without host-page CSP interference.',
+      });
+    } catch {
+      // Ignore already-created race
+    }
+  })();
+
   try {
-    const existing = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
-    if (existing.length > 0) return;
-  } catch {
-    // Fallback if getContexts unavailable
+    await offscreenCreating;
+  } finally {
+    offscreenCreating = null;
   }
-  try {
-    await chrome.offscreen.createDocument({
-      url: 'offscreen.html',
-      reasons: ['DOM_PARSER'],
-      justification:
-        'Render PDF pages to local Canvas and strip hidden text streams without host-page CSP interference.',
-    });
-  } catch {
-    // Ignore already-created race
+}
+
+async function waitForOffscreenReady(): Promise<boolean> {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const ping = await safeSendMessage<{ ok?: boolean }>(
+      { target: 'offscreen', type: 'OFFSCREEN_PING' },
+      1_500
+    );
+    if (ping.ok && ping.data?.ok) return true;
+    await new Promise((r) => setTimeout(r, 50));
   }
+  return false;
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -188,6 +255,7 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const req = message as {
+    target?: string;
     type?: string;
     patch?: Partial<ExtensionSettings>;
     delta?: number;
@@ -198,26 +266,52 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     smartContextGuard?: boolean;
   };
 
+  // Ignore messages addressed to the offscreen document so background never claims them
+  if (req.target === 'offscreen') return false;
+
+  // Fire-and-forget actions MUST return false so Chrome never keeps an unused async channel open
+  if (req.type === 'INCREMENT_SHIELDED') {
+    const delta = Math.max(0, Math.min(500, Number(req.delta || 0)));
+    if (delta > 0) {
+      void getSettings().then((cur) => saveSettings({ shieldedCount: cur.shieldedCount + delta }));
+    }
+    return false;
+  }
+
+  if (req.type === 'WARMUP_OFFSCREEN') {
+    void ensureOffscreenDocument();
+    return false;
+  }
+
+  let responded = false;
+  const safeRespond = (payload: unknown) => {
+    if (responded) return;
+    responded = true;
+    try {
+      sendResponse(payload);
+    } catch {
+      // ignore if caller tab closed before async response
+    }
+  };
+
   if (req.type === 'GET_SETTINGS') {
-    void getSettings().then((settings) => sendResponse({ ok: true, settings }));
+    void getSettings()
+      .then((settings) => safeRespond({ ok: true, settings }))
+      .catch(() => safeRespond({ ok: true, settings: { ...DEFAULT_SETTINGS } }));
     return true;
   }
 
   if (req.type === 'SET_SETTINGS') {
-    void saveSettings(req.patch || {}).then((settings) => sendResponse({ ok: true, settings }));
-    return true;
-  }
-
-  if (req.type === 'INCREMENT_SHIELDED') {
-    const delta = Math.max(0, Math.min(500, Number(req.delta || 0)));
-    void getSettings()
-      .then((cur) => saveSettings({ shieldedCount: cur.shieldedCount + delta }))
-      .then((settings) => sendResponse({ ok: true, settings }));
+    void saveSettings(req.patch || {})
+      .then((settings) => safeRespond({ ok: true, settings }))
+      .catch(() => safeRespond({ ok: false }));
     return true;
   }
 
   if (req.type === 'CHECK_NANO') {
-    void checkNanoStatus().then((nano) => sendResponse({ ok: true, nano }));
+    void checkNanoStatus()
+      .then((nano) => safeRespond({ ok: true, nano }))
+      .catch(() => safeRespond({ ok: true, nano: { available: false, status: 'unavailable' } }));
     return true;
   }
 
@@ -228,11 +322,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
     void (async () => {
       try {
-        const [semantic, adjudicated] = await Promise.all([
-          discoverSemanticEntitiesLocal(rawText, alreadyMasked, 12_000),
-          adjudicateAmbiguousWithNano(rawText, existingEntities, { timeoutMs: 6_000 }),
-        ]);
-        sendResponse({
+        const hasAmbiguous = existingEntities.some(
+          (e) => !e.isHardSecret && e.confidence >= 0.35 && e.confidence <= 0.75
+        );
+        const semantic = await discoverSemanticEntitiesLocal(rawText, alreadyMasked, 12_000);
+        const adjudicated = hasAmbiguous
+          ? await adjudicateAmbiguousWithNano(rawText, existingEntities, { timeoutMs: 6_000 })
+          : { entities: existingEntities, usedNano: false, timedOut: false };
+
+        safeRespond({
           ok: true,
           discovered: semantic.entities,
           adjudicated: adjudicated.entities,
@@ -240,7 +338,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           timedOut: semantic.timedOut || adjudicated.timedOut,
         });
       } catch (err) {
-        sendResponse({
+        safeRespond({
           ok: false,
           error: err instanceof Error ? err.message : String(err),
         });
@@ -253,34 +351,23 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     void (async () => {
       try {
         await ensureOffscreenDocument();
-        // Wait briefly for offscreen listener readiness on cold boot (up to 6 retries x 60ms)
-        for (let attempt = 0; attempt < 6; attempt++) {
-          const pong = await new Promise<boolean>((resolve) => {
-            chrome.runtime.sendMessage({ type: 'OFFSCREEN_PING' }, (r?: unknown) => {
-              void (chrome.runtime as unknown as { lastError?: unknown }).lastError;
-              resolve(Boolean((r as { ok?: boolean } | undefined)?.ok));
-            });
-          });
-          if (pong) break;
-          await new Promise((r) => setTimeout(r, 60));
-        }
-        chrome.runtime.sendMessage(
+        await waitForOffscreenReady();
+        const res = await safeSendMessage<Record<string, unknown>>(
           {
+            target: 'offscreen',
             type: 'OFFSCREEN_REDACT_PDF',
             base64Bytes: req.base64Bytes,
             smartContextGuard: req.smartContextGuard !== false,
           },
-          (resp?: unknown) => {
-            const lastErr = (chrome.runtime as unknown as { lastError?: { message?: string } }).lastError;
-            if (lastErr?.message) {
-              sendResponse({ ok: false, error: lastErr.message });
-              return;
-            }
-            sendResponse(resp ?? { ok: false, error: 'Offscreen PDF redactor did not respond' });
-          }
+          30_000
         );
+        if (!res.ok || !res.data) {
+          safeRespond({ ok: false, error: res.error || 'Offscreen PDF redactor did not respond' });
+          return;
+        }
+        safeRespond(res.data);
       } catch (err) {
-        sendResponse({
+        safeRespond({
           ok: false,
           error: err instanceof Error ? err.message : String(err),
         });

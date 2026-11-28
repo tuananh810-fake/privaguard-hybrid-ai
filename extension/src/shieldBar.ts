@@ -217,11 +217,17 @@ function renderFileCard(root: HTMLDivElement, pending: PendingFileIntercept, cb:
   }
 
   const { contextKind, maskedByDefault, summaryLabel } = pending.analysis;
+  const speedTag =
+    typeof pending.processingMs === 'number'
+      ? pending.processingMs >= 1000
+        ? ` in ${(pending.processingMs / 1000).toFixed(1)}s`
+        : ` in ${pending.processingMs} ms`
+      : '';
   const formatNote = pending.formatPreserved
     ? pending.metadataStripped
-      ? 'Original layout preserved · hidden metadata stripped'
-      : 'Original format preserved'
-    : 'Sanitized safely';
+      ? `Original layout preserved · metadata stripped${speedTag}`
+      : `Original format preserved${speedTag}`
+    : `Sanitized safely${speedTag}`;
 
   if (contextKind === 'CLEAN' || contextKind === 'EDUCATIONAL_SYNTHETIC') {
     card.className = 'pg-bar edu';

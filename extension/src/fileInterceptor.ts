@@ -7,6 +7,7 @@ import {
   redactDocxBuffer,
   redactJsonTextPreservingSyntax,
 } from '../../src/services/lightFileRedactor';
+import { base64ToBytesFast, bytesToBase64Fast, safeSendMessage } from './runtimeBridge';
 
 export interface PendingFileIntercept {
   originalFile: File;
@@ -15,6 +16,7 @@ export interface PendingFileIntercept {
   formatPreserved: boolean;
   metadataStripped: boolean;
   processing: boolean;
+  processingMs: number | null;
   isImage: boolean;
   errorMsg: string | null;
   sourceKind: 'input' | 'drop';
@@ -36,22 +38,6 @@ export function getExt(name: string): string {
 function safeFileName(name: string): string {
   const clean = name.trim() || 'document.txt';
   return clean.toLowerCase().startsWith('safe-') ? clean : `safe-${clean}`;
-}
-
-function uint8ToBase64(bytes: Uint8Array): string {
-  const CHUNK = 0x8000;
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
-  }
-  return btoa(bin);
-}
-
-function base64ToUint8(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
 }
 
 export function isSupportedInterceptFile(file: File): boolean {
@@ -114,6 +100,7 @@ export async function sanitizeInterceptedFile(
   onUpdate: () => void,
   onPassthroughUnsupported: () => void
 ): Promise<void> {
+  const started = performance.now();
   const file = pending.originalFile;
   const ext = getExt(file.name);
   const mime = (file.type || '').toLowerCase();
@@ -121,12 +108,16 @@ export async function sanitizeInterceptedFile(
   try {
     if (IMAGE_EXTS.has(ext) || mime.startsWith('image/')) {
       pending.processing = false;
+      pending.processingMs = Math.round(performance.now() - started);
       pending.isImage = true;
       onUpdate();
       return;
     }
 
-    if (ext === 'docx' || mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+    if (
+      ext === 'docx' ||
+      mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    ) {
       const buf = await file.arrayBuffer();
       const res = await redactDocxBuffer(buf, { smartContextGuard });
       const outMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -137,41 +128,35 @@ export async function sanitizeInterceptedFile(
       pending.formatPreserved = true;
       pending.metadataStripped = res.metadataStripped;
       pending.processing = false;
+      pending.processingMs = Math.round(performance.now() - started);
       onUpdate();
       return;
     }
 
     if (ext === 'pdf' || mime === 'application/pdf') {
       const buf = new Uint8Array(await file.arrayBuffer());
-      const b64 = uint8ToBase64(buf);
-      const resp = await new Promise<{
+      const b64 = await bytesToBase64Fast(buf);
+      const msg = await safeSendMessage<{
         ok?: boolean;
         base64Bytes?: string;
         analysis?: ContextGuardAnalysis;
         metadataStripped?: boolean;
         error?: string;
-      }>((resolve) => {
-        chrome.runtime.sendMessage(
-          { type: 'REDACT_PDF_FILE', base64Bytes: b64, smartContextGuard },
-          (r?: unknown) => {
-            const lastErr = (chrome.runtime as unknown as { lastError?: { message?: string } }).lastError;
-            if (lastErr?.message) {
-              resolve({ ok: false, error: lastErr.message });
-              return;
-            }
-            resolve((r as typeof resp) || { ok: false, error: 'No response from PDF worker' });
-          }
-        );
-      });
+      }>({ type: 'REDACT_PDF_FILE', base64Bytes: b64, smartContextGuard }, 30_000);
 
-      if (!resp.ok || !resp.base64Bytes || !resp.analysis) {
+      const resp = msg.data;
+      if (!msg.ok || !resp?.ok || !resp.analysis) {
+        const rawErr = msg.error || resp?.error || 'Could not sanitize PDF locally';
         pending.processing = false;
-        pending.errorMsg = resp.error || 'Could not sanitize PDF locally';
+        pending.processingMs = Math.round(performance.now() - started);
+        pending.errorMsg = /Extension context invalidated/i.test(rawErr)
+          ? 'Extension was reloaded — refresh this tab (F5) and drop your file again.'
+          : rawErr;
         onUpdate();
         return;
       }
 
-      const outBytes = base64ToUint8(resp.base64Bytes);
+      const outBytes = resp.base64Bytes ? await base64ToBytesFast(resp.base64Bytes) : buf;
       pending.sanitizedFile = new File([outBytes.buffer as ArrayBuffer], safeFileName(file.name), {
         type: 'application/pdf',
       });
@@ -179,6 +164,7 @@ export async function sanitizeInterceptedFile(
       pending.formatPreserved = true;
       pending.metadataStripped = Boolean(resp.metadataStripped);
       pending.processing = false;
+      pending.processingMs = Math.round(performance.now() - started);
       onUpdate();
       return;
     }
@@ -193,6 +179,7 @@ export async function sanitizeInterceptedFile(
       pending.formatPreserved = res.validJson;
       pending.metadataStripped = false;
       pending.processing = false;
+      pending.processingMs = Math.round(performance.now() - started);
       onUpdate();
       return;
     }
@@ -207,6 +194,7 @@ export async function sanitizeInterceptedFile(
       pending.formatPreserved = true;
       pending.metadataStripped = false;
       pending.processing = false;
+      pending.processingMs = Math.round(performance.now() - started);
       onUpdate();
       return;
     }
@@ -222,6 +210,7 @@ export async function sanitizeInterceptedFile(
       pending.formatPreserved = true;
       pending.metadataStripped = false;
       pending.processing = false;
+      pending.processingMs = Math.round(performance.now() - started);
       onUpdate();
       return;
     }
@@ -229,6 +218,7 @@ export async function sanitizeInterceptedFile(
     onPassthroughUnsupported();
   } catch (err) {
     pending.processing = false;
+    pending.processingMs = Math.round(performance.now() - started);
     const rawMsg = err instanceof Error ? err.message : String(err);
     pending.errorMsg = /Extension context invalidated/i.test(rawMsg)
       ? 'Extension was reloaded — refresh this tab (F5) and drop your file again.'

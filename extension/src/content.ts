@@ -29,6 +29,7 @@ import {
   type PendingFileIntercept,
 } from './fileInterceptor';
 import { clearShieldBar, renderShieldBar, type ShieldBarCallbacks } from './shieldBar';
+import { safeNotify, safeSendMessage } from './runtimeBridge';
 
 interface ExtensionSettings {
   enabled: boolean;
@@ -173,11 +174,7 @@ const callbacks: ShieldBarCallbacks = {
     for (const entry of activeVault) ramVault.set(entry.token, entry);
     cachedHasReplyTokens = false;
     ensureReplyObserverAttached();
-    try {
-      chrome.runtime.sendMessage({ type: 'INCREMENT_SHIELDED', delta: activeVault.length });
-    } catch {
-      // ignore
-    }
+    safeNotify({ type: 'INCREMENT_SHIELDED', delta: activeVault.length });
     pendingFile = null;
     render();
     dispatchFileToHost(safeFile, cur);
@@ -223,11 +220,7 @@ const callbacks: ShieldBarCallbacks = {
     lastScannedText = analysis.redactedText;
     lastAnalysis = null;
     dismissedSignature = '';
-    try {
-      chrome.runtime.sendMessage({ type: 'INCREMENT_SHIELDED', delta: analysis.activeVault.length });
-    } catch {
-      // ignore
-    }
+    safeNotify({ type: 'INCREMENT_SHIELDED', delta: analysis.activeVault.length });
     render();
   },
   onTriggerNanoScan() {
@@ -239,32 +232,25 @@ const callbacks: ShieldBarCallbacks = {
 
     const alreadyMasked = lastAnalysis ? lastAnalysis.entities.map((e) => e.original) : [];
     const entities = lastAnalysis ? lastAnalysis.entities : [];
-    try {
-      chrome.runtime.sendMessage(
-        { type: 'NANO_SCAN', rawText: raw, alreadyMasked, entities },
-        (resp?: {
-          ok?: boolean;
-          discovered?: Array<{ text: string; type: PiiCategory }>;
-          adjudicated?: ClassifiedEntity[];
-        }) => {
-          nanoScanning = false;
-          if (resp?.ok && Array.isArray(resp.discovered) && resp.discovered.length > 0) {
-            const existing = new Set(nanoTerms.map((t) => t.text.toLowerCase()));
-            for (const d of resp.discovered) {
-              if (!existing.has(d.text.toLowerCase())) {
-                nanoTerms.push({ text: d.text, source: 'nano', category: d.type });
-                existing.add(d.text.toLowerCase());
-              }
-            }
-          }
-          if (activeEditor) runScanNow(activeEditor, true);
-          else render();
-        }
-      );
-    } catch {
+    void safeSendMessage<{
+      ok?: boolean;
+      discovered?: Array<{ text: string; type: PiiCategory }>;
+      adjudicated?: ClassifiedEntity[];
+    }>({ type: 'NANO_SCAN', rawText: raw, alreadyMasked, entities }, 18_000).then((msg) => {
       nanoScanning = false;
-      render();
-    }
+      const resp = msg.data;
+      if (msg.ok && resp?.ok && Array.isArray(resp.discovered) && resp.discovered.length > 0) {
+        const existing = new Set(nanoTerms.map((t) => t.text.toLowerCase()));
+        for (const d of resp.discovered) {
+          if (!existing.has(d.text.toLowerCase())) {
+            nanoTerms.push({ text: d.text, source: 'nano', category: d.type });
+            existing.add(d.text.toLowerCase());
+          }
+        }
+      }
+      if (activeEditor) runScanNow(activeEditor, true);
+      else render();
+    });
   },
   onDismissAnalysis(sig: string) {
     dismissedSignature = sig;
@@ -280,6 +266,7 @@ function startFileIntercept(file: File, sourceKind: 'input' | 'drop', inputEl: H
     formatPreserved: true,
     metadataStripped: false,
     processing: true,
+    processingMs: null,
     isImage: false,
     errorMsg: null,
     sourceKind,
@@ -370,13 +357,43 @@ const replyObserver = new MutationObserver(() => {
   }, 450);
 });
 
+// Read settings straight from chrome.storage.local (zero Service Worker wake-up on tab load)
 try {
-  chrome.runtime.sendMessage({ type: 'GET_SETTINGS' }, (resp?: { ok?: boolean; settings?: ExtensionSettings }) => {
-    if (resp?.ok && resp.settings) settings = resp.settings;
-  });
-  chrome.runtime.sendMessage({ type: 'CHECK_NANO' }, (resp?: { ok?: boolean; nano?: { available: boolean } }) => {
-    nanoAvailable = Boolean(resp?.ok && resp.nano?.available);
-  });
+  void chrome.storage.local
+    .get(['privaguard_settings'])
+    .then((stored) => {
+      const saved = stored?.privaguard_settings as Partial<ExtensionSettings> | undefined;
+      if (saved) {
+        settings = {
+          enabled: typeof saved.enabled === 'boolean' ? saved.enabled : true,
+          smartContextGuard: typeof saved.smartContextGuard === 'boolean' ? saved.smartContextGuard : true,
+          shieldedCount: typeof saved.shieldedCount === 'number' ? saved.shieldedCount : 0,
+        };
+      }
+    })
+    .catch(() => {});
+
+  // Lazily check Nano availability + pre-warm offscreen PDF worker while user is idle
+  const warmup = () => {
+    void safeSendMessage<{ ok?: boolean; nano?: { available: boolean } }>(
+      { type: 'CHECK_NANO' },
+      5_000
+    ).then((res) => {
+      if (res.ok && res.data?.ok) {
+        nanoAvailable = Boolean(res.data.nano?.available);
+      }
+    });
+    safeNotify({ type: 'WARMUP_OFFSCREEN' });
+  };
+  const idleWin = window as unknown as {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  };
+  if (typeof idleWin.requestIdleCallback === 'function') {
+    idleWin.requestIdleCallback(warmup, { timeout: 2000 });
+  } else {
+    window.setTimeout(warmup, 1200);
+  }
+
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes.privaguard_settings?.newValue) {
       settings = changes.privaguard_settings.newValue as ExtensionSettings;
