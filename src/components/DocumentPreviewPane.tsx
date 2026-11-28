@@ -22,6 +22,9 @@ interface DocumentPreviewPaneProps {
   manualPdfBoxes: ManualPdfBox[];
   lockedVisualMode?: PreviewVisualMode;
   allowDrawBox?: boolean;
+  showPageStrip?: boolean;
+  scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
+  onScrollSync?: (scrollTop: number) => void;
   onAddManualBox?: (box: ManualPdfBox) => void;
   onRemoveManualBox?: (id: string) => void;
   onWhitelistValue: (value: string) => void;
@@ -100,6 +103,9 @@ export const DocumentPreviewPane: React.FC<DocumentPreviewPaneProps> = ({
   manualPdfBoxes,
   lockedVisualMode,
   allowDrawBox = true,
+  showPageStrip = true,
+  scrollContainerRef,
+  onScrollSync,
   onAddManualBox,
   onRemoveManualBox,
   onWhitelistValue,
@@ -201,8 +207,12 @@ export const DocumentPreviewPane: React.FC<DocumentPreviewPaneProps> = ({
         </div>
       )}
 
-      {/* Format-Specific Native Visual Renderer */}
-      <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+      {/* Format-Specific Native Visual Renderer (supports synchronized dual-pane scrolling) */}
+      <div
+        ref={scrollContainerRef}
+        onScroll={onScrollSync ? (e) => onScrollSync(e.currentTarget.scrollTop) : undefined}
+        className="min-h-0 flex-1 overflow-y-auto pr-1"
+      >
         {kind === 'pdf' ? (
           <Suspense
             fallback={
@@ -219,6 +229,7 @@ export const DocumentPreviewPane: React.FC<DocumentPreviewPaneProps> = ({
               visualMode={visualMode}
               manualBoxes={manualPdfBoxes}
               allowDrawBox={allowDrawBox}
+              showPageStrip={showPageStrip}
               onAddManualBox={onAddManualBox}
               onRemoveManualBox={onRemoveManualBox}
               onWhitelistValue={onWhitelistValue}

@@ -1,4 +1,4 @@
-import React, { memo, useEffect } from 'react';
+import React, { memo, useEffect, useRef } from 'react';
 import { History, Trash2, X } from 'lucide-react';
 import type { SavedAnalysis } from '../services/historyStore';
 
@@ -18,12 +18,41 @@ interface HistoryDrawerProps {
 
 export const HistoryDrawer: React.FC<HistoryDrawerProps> = memo(
   ({ history, firestoreError, onSelect, onDelete, onClose }) => {
+    const asideRef = useRef<HTMLElement>(null);
+    const closeBtnRef = useRef<HTMLButtonElement>(null);
+
     useEffect(() => {
+      const prevFocused = document.activeElement as HTMLElement | null;
+      closeBtnRef.current?.focus();
+
       const onKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') onClose();
+        if (e.key === 'Escape') {
+          onClose();
+          return;
+        }
+        if (e.key === 'Tab' && asideRef.current) {
+          const focusables = Array.from(
+            asideRef.current.querySelectorAll<HTMLElement>(
+              'button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+            )
+          );
+          if (focusables.length === 0) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (e.shiftKey && (document.activeElement === first || !asideRef.current.contains(document.activeElement))) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && (document.activeElement === last || !asideRef.current.contains(document.activeElement))) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
       };
       window.addEventListener('keydown', onKeyDown);
-      return () => window.removeEventListener('keydown', onKeyDown);
+      return () => {
+        window.removeEventListener('keydown', onKeyDown);
+        prevFocused?.focus?.();
+      };
     }, [onClose]);
 
     return (
@@ -35,6 +64,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = memo(
         onClick={onClose}
       >
         <aside
+          ref={asideRef}
           className="flex h-full w-full max-w-md flex-col overscroll-contain border-l border-[var(--n-border)] bg-[var(--n-bg)]"
           onClick={(e) => e.stopPropagation()}
         >
@@ -46,9 +76,10 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = memo(
               </h2>
             </div>
             <button
+              ref={closeBtnRef}
               type="button"
               onClick={onClose}
-              className="rounded-md p-1 text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
+              className="rounded-md p-1.5 text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
               aria-label="Close saved reports"
             >
               <X className="h-4 w-4" />

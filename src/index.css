@@ -1,6 +1,15 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@font-face {
+  font-family: "Plus Jakarta Sans Fallback";
+  src: local("Segoe UI"), local("Arial");
+  size-adjust: 103%;
+  ascent-override: 97%;
+  descent-override: 24%;
+  line-gap-override: 0%;
+}
+
 :root {
   color-scheme: light;
   --n-bg: #ffffff;
@@ -9,7 +18,7 @@
   --n-border: #e9e9e7;
   --n-border-strong: #d3d1cb;
   --n-text: #37352f;
-  --n-muted: #787774;
+  --n-muted: #595854;
   --n-accent: #0f7b6c;
   --n-accent-hover: #0b6357;
   --n-accent-fg: #ffffff;
@@ -59,7 +68,7 @@
   body {
     background-color: var(--n-bg);
     color: var(--n-text);
-    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-family: "Plus Jakarta Sans", "Plus Jakarta Sans Fallback", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     font-size: 15px;
     line-height: 1.65;
     transition: background-color 150ms ease, color 150ms ease;

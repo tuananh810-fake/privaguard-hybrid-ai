@@ -24,6 +24,7 @@ interface PdfPreviewPaneProps {
   onRemoveManualBox?: (id: string) => void;
   onWhitelistValue?: (value: string) => void;
   allowDrawBox?: boolean;
+  showPageStrip?: boolean;
 }
 
 interface OverlayBox {
@@ -77,6 +78,7 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
   onRemoveManualBox,
   onWhitelistValue,
   allowDrawBox = true,
+  showPageStrip = true,
 }) => {
   const [basePages, setBasePages] = useState<RenderedBasePage[]>([]);
   const [totalPages, setTotalPages] = useState(0);
@@ -224,10 +226,10 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
         const toPercentRect = (x: number, y: number, w: number, h: number) => {
           const p1 = viewport.convertToViewportPoint(x, y);
           const p2 = viewport.convertToViewportPoint(x + w, y + h);
-          const rx = Math.max(0, Math.min(p1[0], p2[0]) - 2);
+          const rx = Math.max(0, Math.min(p1[0], p2[0]) - 3);
           const ry = Math.max(0, Math.min(p1[1], p2[1]) - 2);
-          const rw = Math.max(16, Math.abs(p2[0] - p1[0]) + 4);
-          const rh = Math.max(13, Math.abs(p2[1] - p1[1]) + 4);
+          const rw = Math.max(18, Math.abs(p2[0] - p1[0]) + 6);
+          const rh = Math.max(14, Math.abs(p2[1] - p1[1]) + 4);
           return {
             xPct: (rx / vpW) * 100,
             yPct: (ry / vpH) * 100,
@@ -419,53 +421,55 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
 
   return (
     <div className="space-y-3 py-1 pb-4">
-      {/* Page jump strip + Draw manual box toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
-        <div className="flex flex-wrap items-center gap-1">
-          {basePages.map((p) => {
-            const autoCount = pageOverlays.get(p.pageNum)?.length ?? 0;
-            const manualCount = manualBoxes.filter((b) => b.pageNum === p.pageNum).length;
-            const count = autoCount + manualCount;
-            return (
-              <button
-                key={p.pageNum}
-                type="button"
-                onClick={() =>
-                  pageRefs.current[p.pageNum]?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                }
-                className={`rounded px-2 py-0.5 font-mono transition ${
-                  count > 0
-                    ? 'border border-[var(--n-danger-border)] bg-[var(--n-danger-soft)] text-[var(--n-danger)] hover:opacity-90'
-                    : 'border border-[var(--n-border)] bg-[var(--n-surface)] text-[var(--n-muted)] hover:text-[var(--n-text)]'
-                }`}
-              >
-                P{p.pageNum} {count > 0 ? `· ${count}` : '· ok'}
-              </button>
-            );
-          })}
-          {totalPages > basePages.length && (
-            <span className="px-1 text-[var(--n-muted)]">
-              +{totalPages - basePages.length} more
-            </span>
+      {/* Page jump strip + Draw manual box toggle (shown once on Source pane to avoid dual-pane duplication) */}
+      {showPageStrip && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+          <div className="flex flex-wrap items-center gap-1">
+            {basePages.map((p) => {
+              const autoCount = pageOverlays.get(p.pageNum)?.length ?? 0;
+              const manualCount = manualBoxes.filter((b) => b.pageNum === p.pageNum).length;
+              const count = autoCount + manualCount;
+              return (
+                <button
+                  key={p.pageNum}
+                  type="button"
+                  onClick={() =>
+                    pageRefs.current[p.pageNum]?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                  }
+                  className={`min-h-[26px] rounded px-2 py-0.5 font-mono transition ${
+                    count > 0
+                      ? 'border border-[var(--n-danger-border)] bg-[var(--n-danger-soft)] text-[var(--n-danger)] hover:opacity-90'
+                      : 'border border-[var(--n-border)] bg-[var(--n-surface)] text-[var(--n-muted)] hover:text-[var(--n-text)]'
+                  }`}
+                >
+                  P{p.pageNum} {count > 0 ? `· ${count}` : '· ok'}
+                </button>
+              );
+            })}
+            {totalPages > basePages.length && (
+              <span className="px-1 text-[var(--n-muted)]">
+                +{totalPages - basePages.length} more
+              </span>
+            )}
+          </div>
+
+          {allowDrawBox && onAddManualBox && (
+            <button
+              type="button"
+              onClick={() => setDrawMode((v) => !v)}
+              title="Drag directly on any PDF page to cover signatures, stamps, or scanned PII"
+              className={`inline-flex min-h-[26px] items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] font-medium transition ${
+                drawMode
+                  ? 'border-[var(--n-accent)] bg-[var(--n-accent-soft)] text-[var(--n-accent)]'
+                  : 'border-[var(--n-border)] bg-[var(--n-surface)] text-[var(--n-text)] hover:bg-[var(--n-hover)]'
+              }`}
+            >
+              <PenSquare className="h-3 w-3" />
+              {drawMode ? 'Drawing box (drag)' : 'Cover area'}
+            </button>
           )}
         </div>
-
-        {allowDrawBox && onAddManualBox && (
-          <button
-            type="button"
-            onClick={() => setDrawMode((v) => !v)}
-            title="Drag directly on any PDF page to cover signatures, stamps, or scanned PII"
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] font-medium transition ${
-              drawMode
-                ? 'border-[var(--n-accent)] bg-[var(--n-accent-soft)] text-[var(--n-accent)]'
-                : 'border-[var(--n-border)] bg-[var(--n-surface)] text-[var(--n-text)] hover:bg-[var(--n-hover)]'
-            }`}
-          >
-            <PenSquare className="h-3 w-3" />
-            {drawMode ? 'Drawing box (drag)' : 'Cover area'}
-          </button>
-        )}
-      </div>
+      )}
 
       {/* Selected Leak Popover Bar */}
       {selectedLeak && (
@@ -551,6 +555,7 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
                   key={box.id}
                   type="button"
                   disabled={drawMode}
+                  aria-label={`Inspect ${box.token} (${box.category}) on page ${p.pageNum}`}
                   onClick={() =>
                     setSelectedLeak({
                       pageNum: p.pageNum,

@@ -68,6 +68,30 @@ function escapeRegExp(str: string): string {
 }
 
 /**
+ * Estimates relative proportional glyph width so substring redaction boxes align accurately
+ * on proportional PDF fonts (Helvetica/Arial/Times) instead of drifting left/right on narrow
+ * prefixes like "IBAN: " or wide suffixes like "m" / "@".
+ */
+function charWidthWeight(ch: string): number {
+  if (ch === ' ') return 0.36;
+  if ("ilI1tfjr.,:;'|!()[]".includes(ch)) return 0.44;
+  if ('mwMW@%#'.includes(ch)) return 1.42;
+  if (ch >= 'A' && ch <= 'Z') return 1.14;
+  if (ch >= '0' && ch <= '9') return 1.04;
+  return 0.96;
+}
+
+function measureSliceWeight(str: string, start: number, end: number): number {
+  let w = 0;
+  const clampedStart = Math.max(0, start);
+  const clampedEnd = Math.min(str.length, end);
+  for (let i = clampedStart; i < clampedEnd; i++) {
+    w += charWidthWeight(str[i]);
+  }
+  return w;
+}
+
+/**
  * Pure helper mapping PDF text items (including multi-item adjacent spans)
  * against activeVault originals to produce exact PDF-space redaction boxes.
  */
@@ -145,13 +169,18 @@ export function matchPdfTextItemsToVault(
           const itemLen = Math.max(1, item.str.length);
           const localStart = Math.max(0, mStart - sp.start);
           const localEnd = Math.min(itemLen, mEnd - sp.start);
-          const subX = baseX + (localStart / itemLen) * itemW;
-          const subW = Math.max(6, ((localEnd - localStart) / itemLen) * itemW);
+          const totalWeight = Math.max(0.5, measureSliceWeight(item.str, 0, itemLen));
+          const prefixWeight = measureSliceWeight(item.str, 0, localStart);
+          const matchWeight = Math.max(0.5, measureSliceWeight(item.str, localStart, localEnd));
+          // Proportional horizontal interpolation + small PDF-space safety pad so 0 edge glyphs peek out
+          const edgePad = Math.max(2.5, fontH * 0.28);
+          const subX = Math.max(0, baseX + (prefixWeight / totalWeight) * itemW - edgePad);
+          const subW = Math.max(8, (matchWeight / totalWeight) * itemW + edgePad * 2);
 
           minX = Math.min(minX, subX);
-          minY = Math.min(minY, baseY - fontH * 0.25);
+          minY = Math.min(minY, baseY - fontH * 0.28);
           maxX = Math.max(maxX, subX + subW);
-          maxY = Math.max(maxY, baseY + fontH * 1.05);
+          maxY = Math.max(maxY, baseY + fontH * 1.08);
         }
 
         if (Number.isFinite(minX) && maxX > minX && maxY > minY) {

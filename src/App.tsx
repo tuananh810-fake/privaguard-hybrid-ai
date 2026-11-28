@@ -159,7 +159,32 @@ export default function App() {
   const auditRafRef = useRef<number | null>(null);
   const documentSessionRef = useRef<DocumentSession | null>(null);
   const outputContainerRef = useRef<HTMLDivElement>(null);
+  const leftPreviewScrollRef = useRef<HTMLDivElement>(null);
+  const rightPreviewScrollRef = useRef<HTMLDivElement>(null);
+  const syncingScrollRef = useRef<'left' | 'right' | null>(null);
   const historyModuleRef = useRef<typeof import('./services/historyStore') | null>(null);
+
+  const handleLeftPreviewScroll = useCallback((scrollTop: number) => {
+    if (syncingScrollRef.current === 'right') return;
+    const rightEl = rightPreviewScrollRef.current;
+    if (!rightEl || Math.abs(rightEl.scrollTop - scrollTop) < 2) return;
+    syncingScrollRef.current = 'left';
+    rightEl.scrollTop = scrollTop;
+    requestAnimationFrame(() => {
+      if (syncingScrollRef.current === 'left') syncingScrollRef.current = null;
+    });
+  }, []);
+
+  const handleRightPreviewScroll = useCallback((scrollTop: number) => {
+    if (syncingScrollRef.current === 'left') return;
+    const leftEl = leftPreviewScrollRef.current;
+    if (!leftEl || Math.abs(leftEl.scrollTop - scrollTop) < 2) return;
+    syncingScrollRef.current = 'right';
+    leftEl.scrollTop = scrollTop;
+    requestAnimationFrame(() => {
+      if (syncingScrollRef.current === 'right') syncingScrollRef.current = null;
+    });
+  }, []);
 
   const isOnDeviceMode = appMode === 'on_device' || !isOnline;
   const effectiveInferenceMode: ModeKey = isOnDeviceMode ? 'ONLY_ON_DEVICE' : 'PREFER_IN_CLOUD';
@@ -1056,10 +1081,10 @@ export default function App() {
 
       {/* Clean 48px Product Topbar: Brand · 2-Mode Switch (Hybrid | On-Device) · Rules · History · Theme */}
       <header className="sticky top-0 z-20 h-12 shrink-0 border-b border-[var(--n-border)] bg-[var(--n-bg)]">
-        <div className="mx-auto flex h-full max-w-[1680px] items-center justify-between gap-3 px-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-2.5">
+        <div className="mx-auto flex h-full max-w-[1680px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
+          <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2.5">
             <ShieldCheck className="h-[18px] w-[18px] shrink-0 text-[var(--n-accent)]" />
-            <h1 className="text-[14.5px] font-semibold tracking-tight text-[var(--n-text)]">
+            <h1 className="whitespace-nowrap text-[13.5px] font-semibold tracking-tight text-[var(--n-text)] sm:text-[14.5px]">
               PrivaGuard
             </h1>
             <span className="hidden rounded-full bg-[var(--n-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--n-muted)] md:inline-flex">
@@ -1067,12 +1092,12 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             {swUpdateReady && (
               <button
                 type="button"
                 onClick={() => window.location.reload()}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--n-accent-border)] bg-[var(--n-accent-soft)] px-2 py-1 text-[11.5px] font-medium text-[var(--n-accent)]"
+                className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-[var(--n-accent-border)] bg-[var(--n-accent-soft)] px-2 py-1 text-[11.5px] font-medium text-[var(--n-accent)]"
               >
                 <RefreshCw className="h-3 w-3" />
                 Reload
@@ -1091,7 +1116,7 @@ export default function App() {
                 aria-pressed={!isOnDeviceMode}
                 onClick={() => setAppMode('hybrid')}
                 title="Fastest optimal Hybrid AI: local redaction + on-device Nano + Gemini Cloud on masked tokens (0 B raw PII)"
-                className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[12px] font-medium transition disabled:opacity-45 ${
+                className={`inline-flex min-h-[26px] items-center gap-1 whitespace-nowrap rounded-[4px] px-2 py-0.5 text-[11.5px] font-medium transition disabled:opacity-45 sm:text-[12px] ${
                   !isOnDeviceMode
                     ? 'bg-[var(--n-bg)] text-[var(--n-text)] shadow-2xs ring-1 ring-[var(--n-border)]'
                     : 'text-[var(--n-muted)] hover:text-[var(--n-text)]'
@@ -1106,22 +1131,23 @@ export default function App() {
                 aria-pressed={isOnDeviceMode}
                 onClick={() => setAppMode('on_device')}
                 title="100% air-gapped local device processing (0 B network traffic)"
-                className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[12px] font-medium transition disabled:opacity-45 ${
+                className={`inline-flex min-h-[26px] items-center gap-1 whitespace-nowrap rounded-[4px] px-2 py-0.5 text-[11.5px] font-medium transition disabled:opacity-45 sm:text-[12px] ${
                   isOnDeviceMode
                     ? 'bg-[var(--n-bg)] text-[var(--n-text)] shadow-2xs ring-1 ring-[var(--n-border)]'
                     : 'text-[var(--n-muted)] hover:text-[var(--n-text)]'
                 }`}
               >
                 <Cpu className="h-3 w-3 text-[var(--n-accent)]" />
-                On-Device
+                <span className="sm:hidden">Local</span>
+                <span className="hidden sm:inline">On-Device</span>
               </button>
             </div>
 
             <button
               type="button"
               onClick={() => setShowRulesDrawer(true)}
-              aria-label={`Protection rules and local vault (${redaction.vault.length} hidden)`}
-              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] font-medium text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
+              aria-label={`Rules — ${redaction.vault.length} hidden in local vault`}
+              className="inline-flex min-h-[30px] items-center gap-1 rounded-md px-1.5 py-1 text-[12.5px] font-medium text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)] sm:gap-1.5 sm:px-2"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Rules</span>
@@ -1135,8 +1161,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowHistoryDrawer(true)}
-              aria-label={`Saved snapshots (${history.length})`}
-              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] font-medium text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
+              aria-label={`History — ${history.length} saved snapshots`}
+              className="inline-flex min-h-[30px] items-center gap-1 rounded-md px-1.5 py-1 text-[12.5px] font-medium text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)] sm:gap-1.5 sm:px-2"
             >
               <History className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">History</span>
@@ -1152,7 +1178,7 @@ export default function App() {
               onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
               title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
               aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
-              className="rounded-md p-1.5 text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
+              className="inline-flex min-h-[30px] min-w-[30px] items-center justify-center rounded-md p-1.5 text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
             >
               {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
             </button>
@@ -1192,6 +1218,8 @@ export default function App() {
             imageMaskCount={imageMaskCount}
             onOpenImageRedactor={handleOpenImageRedactor}
             onRemoveImage={handleRemoveImage}
+            previewScrollRef={leftPreviewScrollRef}
+            onPreviewScrollSync={handleLeftPreviewScroll}
           />
 
           <div ref={outputContainerRef} className="flex min-w-0 flex-col lg:h-full lg:min-h-0">
@@ -1238,6 +1266,8 @@ export default function App() {
               followUpStreaming={followUpStreaming}
               followUpRunning={followUpRunning}
               onSendFollowUp={handleSendFollowUp}
+              previewScrollRef={rightPreviewScrollRef}
+              onPreviewScrollSync={handleRightPreviewScroll}
             />
           </div>
         </div>

@@ -56,6 +56,8 @@ interface DocumentInputPanelProps {
   imageMaskCount: number;
   onOpenImageRedactor: () => void;
   onRemoveImage: () => void;
+  previewScrollRef?: React.RefObject<HTMLDivElement | null>;
+  onPreviewScrollSync?: (scrollTop: number) => void;
 }
 
 export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
@@ -88,6 +90,8 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
     imageMaskCount,
     onOpenImageRedactor,
     onRemoveImage,
+    previewScrollRef,
+    onPreviewScrollSync,
   }) => {
     const textFileRef = useRef<HTMLInputElement>(null);
     const imageFileRef = useRef<HTMLInputElement>(null);
@@ -242,14 +246,14 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
           </div>
 
           {/* Compact Sample Row */}
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
             <span className="mr-0.5 text-[12px] text-[var(--n-muted)]">Try:</span>
             {SAMPLE_DOCUMENTS.map((s) => (
               <button
                 type="button"
                 key={s.id}
                 onClick={() => onSelectSample(s.content)}
-                className="rounded-md bg-[var(--n-surface)] px-2 py-0.5 text-[12px] font-medium text-[var(--n-text)] transition hover:bg-[var(--n-hover)]"
+                className="min-h-[28px] rounded-md bg-[var(--n-surface)] px-2.5 py-1 text-[12px] font-medium text-[var(--n-text)] transition hover:bg-[var(--n-hover)]"
               >
                 {s.label
                   .replace(' Incident Log', ' log')
@@ -257,15 +261,15 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
                   .replace(' & Payout', '')}
               </button>
             ))}
-            <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-[var(--n-border)]" />
+            <span aria-hidden="true" className="mx-0.5 hidden h-3.5 w-px bg-[var(--n-border)] sm:inline-block" />
             <button
               type="button"
               onClick={() => handleLoadSampleFile('pdf')}
               onPointerEnter={prefetchDocumentEngines}
               onFocus={prefetchDocumentEngines}
               disabled={extractingFile || loadingSample !== null}
-              aria-label="Try sample NDA PDF processed locally"
-              className="inline-flex items-center gap-1 rounded-md bg-[var(--n-surface)] px-2 py-0.5 text-[12px] font-medium text-[var(--n-text)] transition hover:bg-[var(--n-hover)] disabled:opacity-50"
+              aria-label="NDA PDF — try sample PDF processed locally"
+              className="inline-flex min-h-[28px] items-center gap-1 rounded-md bg-[var(--n-surface)] px-2.5 py-1 text-[12px] font-medium text-[var(--n-text)] transition hover:bg-[var(--n-hover)] disabled:opacity-50"
             >
               {loadingSample === 'pdf' ? (
                 <RefreshCw className="h-3 w-3 animate-spin" />
@@ -278,8 +282,8 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
               type="button"
               onClick={() => handleLoadSampleFile('image')}
               disabled={extractingFile || loadingSample !== null}
-              aria-label="Try sample ID card image for local OCR redaction"
-              className="inline-flex items-center gap-1 rounded-md bg-[var(--n-surface)] px-2 py-0.5 text-[12px] font-medium text-[var(--n-text)] transition hover:bg-[var(--n-hover)] disabled:opacity-50"
+              aria-label="ID image — try sample local OCR image redaction"
+              className="inline-flex min-h-[28px] items-center gap-1 rounded-md bg-[var(--n-surface)] px-2.5 py-1 text-[12px] font-medium text-[var(--n-text)] transition hover:bg-[var(--n-hover)] disabled:opacity-50"
             >
               {loadingSample === 'image' ? (
                 <RefreshCw className="h-3 w-3 animate-spin" />
@@ -293,12 +297,12 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
 
         {/* File Tab Bar (shown ONLY when an actual file is uploaded) */}
         {originalFile && (
-          <div className="mb-2.5 flex shrink-0 items-center justify-between gap-2 border-b border-[var(--n-border)] pb-2">
+          <div className="mb-2 flex shrink-0 items-center justify-between gap-2 border-b border-[var(--n-border)] pb-1.5">
             <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => onSourceTabChange('preview')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-medium transition ${
+                className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-medium transition ${
                   sourceTab === 'preview'
                     ? 'bg-[var(--n-surface)] text-[var(--n-text)]'
                     : 'text-[var(--n-muted)] hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]'
@@ -310,7 +314,7 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
               <button
                 type="button"
                 onClick={() => onSourceTabChange('text')}
-                className={`rounded-md px-2.5 py-1 text-[12.5px] font-medium transition ${
+                className={`min-h-[28px] rounded-md px-2.5 py-1 text-[12.5px] font-medium transition ${
                   sourceTab === 'text'
                     ? 'bg-[var(--n-surface)] text-[var(--n-text)]'
                     : 'text-[var(--n-muted)] hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]'
@@ -321,15 +325,15 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
             </div>
 
             {fileMeta && !extractingFile && (
-              <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-[var(--n-muted)]">
+              <div className="flex min-w-0 items-center gap-1 text-[11.5px] text-[var(--n-muted)]">
                 <span className="truncate">{fileMeta}</span>
                 <button
                   type="button"
                   onClick={onClearFileMeta}
                   aria-label="Remove uploaded file"
-                  className="shrink-0 rounded p-0.5 hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
+                  className="inline-flex min-h-[28px] min-w-[28px] shrink-0 items-center justify-center rounded-md p-1.5 hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
                 >
-                  <X className="h-3 w-3" />
+                  <X className="h-3.5 w-3.5" />
                 </button>
               </div>
             )}
@@ -341,7 +345,7 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
           <div
             role="status"
             aria-live="polite"
-            className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--n-accent-border)] bg-[var(--n-accent-soft)] px-2.5 py-1.5 text-[12px] text-[var(--n-text)]"
+            className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--n-accent-border)] bg-[var(--n-accent-soft)] px-2.5 py-1 text-[12px] text-[var(--n-text)]"
           >
             <span className="min-w-0">
               {smartContextGuard
@@ -351,7 +355,7 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
             <button
               type="button"
               onClick={onToggleSmartContextGuard}
-              className="shrink-0 rounded px-2 py-0.5 text-[11.5px] font-medium text-[var(--n-accent)] transition hover:bg-[var(--n-bg)]"
+              className="min-h-[26px] shrink-0 whitespace-nowrap rounded px-2 py-0.5 text-[11.5px] font-medium text-[var(--n-accent)] transition hover:bg-[var(--n-bg)]"
             >
               {smartContextGuard ? 'Mask all' : 'Enable smart filter'}
             </button>
@@ -388,6 +392,9 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
                 manualPdfBoxes={manualPdfBoxes}
                 lockedVisualMode="leaks"
                 allowDrawBox
+                showPageStrip
+                scrollContainerRef={previewScrollRef}
+                onScrollSync={onPreviewScrollSync}
                 onAddManualBox={onAddManualBox}
                 onRemoveManualBox={onRemoveManualBox}
                 onWhitelistValue={onWhitelistValue}
@@ -395,16 +402,40 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
               />
             </Suspense>
           ) : (
-            <textarea
-              id="document-input"
-              name="documentInput"
-              aria-label="Source document text"
-              value={rawText}
-              onChange={(e) => onRawTextChange(e.target.value)}
-              rows={8}
-              placeholder="Paste any confidential text or drop a PDF, Word (.docx), CSV, JSON, or image here…"
-              className="min-h-[180px] w-full flex-1 resize-none overflow-y-auto rounded-lg border border-[var(--n-border)] bg-[var(--n-surface)]/45 p-3.5 text-[14px] leading-[1.65] text-[var(--n-text)] placeholder:text-[var(--n-muted)] focus:border-[var(--n-accent)] focus:bg-[var(--n-bg)] focus:outline-none"
-            />
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              <textarea
+                id="document-input"
+                name="documentInput"
+                aria-label="Source document text"
+                value={rawText}
+                onChange={(e) => onRawTextChange(e.target.value)}
+                rows={8}
+                placeholder="Paste any confidential text here, or drop a PDF, Word (.docx), CSV, JSON, or image…"
+                className="min-h-[180px] w-full flex-1 resize-none overflow-y-auto rounded-lg border border-[var(--n-border)] bg-[var(--n-surface)]/45 p-3.5 text-[14px] leading-[1.65] text-[var(--n-text)] placeholder:text-[var(--n-muted)] focus:border-[var(--n-accent)] focus:bg-[var(--n-bg)] focus:outline-none"
+              />
+              {!originalFile && !rawText.trim() && (
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
+                  <div className="pointer-events-auto flex max-w-xs flex-col items-center rounded-xl border border-dashed border-[var(--n-border-strong)] bg-[var(--n-bg)]/90 px-6 py-5">
+                    <Upload className="mb-2 h-5 w-5 text-[var(--n-accent)]" />
+                    <p className="text-[13.5px] font-medium text-[var(--n-text)]">
+                      Drop a file or paste text to protect
+                    </p>
+                    <p className="mt-1 text-[12px] text-[var(--n-muted)]">
+                      PDF, Word (.docx), CSV, JSON, Markdown, or images — 100% local in RAM
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => textFileRef.current?.click()}
+                      onPointerEnter={prefetchDocumentEngines}
+                      className="mt-3 inline-flex min-h-[30px] items-center gap-1.5 rounded-md bg-[var(--n-accent)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--n-accent-fg)] transition hover:bg-[var(--n-accent-hover)]"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      Choose file
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           {/* Attached Image Strip */}

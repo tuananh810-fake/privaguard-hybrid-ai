@@ -109,6 +109,8 @@ interface AnalysisOutputPanelProps {
   followUpStreaming: string;
   followUpRunning: boolean;
   onSendFollowUp: (question: string) => void;
+  previewScrollRef?: React.RefObject<HTMLDivElement | null>;
+  onPreviewScrollSync?: (scrollTop: number) => void;
 }
 
 function formatDuration(ms: number): string {
@@ -387,6 +389,8 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
     followUpStreaming,
     followUpRunning,
     onSendFollowUp,
+    previewScrollRef,
+    onPreviewScrollSync,
   }) => {
     const [question, setQuestion] = useState('');
     const [safeCopied, setSafeCopied] = useState(false);
@@ -465,7 +469,8 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
       onSendFollowUp(q);
     }
 
-    const canExport = Boolean((rawText.trim() || originalFile) && !isHistoricalView);
+    const hasContent = Boolean(rawText.trim() || originalFile);
+    const canExport = Boolean(hasContent && !isHistoricalView);
 
     return (
       <section className="flex min-h-[520px] min-w-0 flex-col bg-[var(--n-bg)] px-5 py-4 sm:px-7 lg:h-full lg:min-h-0 lg:overflow-hidden lg:px-7">
@@ -475,10 +480,12 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
             <h2 className="text-[20px] font-bold tracking-tight text-[var(--n-text)]">
               Safe Output
             </h2>
-            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--n-accent-border)] bg-[var(--n-accent-soft)] px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[var(--n-accent)]">
-              <CheckCircle2 className="h-3 w-3" />
-              {totalProtected} hidden · {leakCheck === 0 ? '0 leaks' : `${leakCheck} left`}
-            </span>
+            {hasContent && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--n-accent-border)] bg-[var(--n-accent-soft)] px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[var(--n-accent)]">
+                <CheckCircle2 className="h-3 w-3" />
+                {totalProtected} hidden · {leakCheck === 0 ? '0 leaks' : `${leakCheck} left`}
+              </span>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
@@ -487,7 +494,7 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
               onClick={handleCopySafeText}
               disabled={!redaction.redactedText}
               title="Copy sanitized safe text to paste anywhere"
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--n-text)] transition hover:bg-[var(--n-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex min-h-[30px] items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--n-text)] transition hover:bg-[var(--n-hover)] disabled:cursor-not-allowed disabled:opacity-40"
             >
               {safeCopied ? (
                 <Check className="h-3.5 w-3.5 text-[var(--n-accent)]" />
@@ -513,14 +520,14 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
         </div>
 
         {/* 2 Clean Tabs: Safe Document (Primary) | AI Risk Check (Optional Hybrid AI) */}
-        <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--n-border)] pb-2">
+        <div className="mb-2.5 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--n-border)] pb-2">
           <div className="flex items-center gap-1" role="tablist" aria-label="Safe output view">
             <button
               type="button"
               role="tab"
               aria-selected={outputTab === 'safe_doc'}
               onClick={() => onOutputTabChange('safe_doc')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-medium transition ${
+              className={`inline-flex min-h-[28px] items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-[12.5px] font-medium transition ${
                 outputTab === 'safe_doc'
                   ? 'bg-[var(--n-accent-soft)] text-[var(--n-accent)]'
                   : 'text-[var(--n-muted)] hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]'
@@ -534,7 +541,7 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
               role="tab"
               aria-selected={outputTab === 'ai_check'}
               onClick={() => onOutputTabChange('ai_check')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-medium transition ${
+              className={`inline-flex min-h-[28px] items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-[12.5px] font-medium transition ${
                 outputTab === 'ai_check'
                   ? 'bg-[var(--n-surface)] text-[var(--n-text)]'
                   : 'text-[var(--n-muted)] hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]'
@@ -546,15 +553,27 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
             </button>
           </div>
 
-          <div className="flex items-center gap-2 text-[11.5px] text-[var(--n-muted)]">
-            {nanoFoundCount > 0 && (
+          <div className="flex shrink-0 items-center gap-2 text-[11.5px] text-[var(--n-muted)]">
+            {outputTab === 'safe_doc' && !originalFile && hasVaultItems && hasContent && (
+              <button
+                type="button"
+                onClick={onToggleRehydrate}
+                className="inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--n-text)] transition hover:bg-[var(--n-hover)]"
+              >
+                {effectiveRehydrate ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                {effectiveRehydrate ? 'Hide originals' : 'Peek all'}
+              </button>
+            )}
+            {nanoFoundCount > 0 && hasContent && (
               <span className="inline-flex items-center gap-1 rounded bg-[var(--n-surface)] px-1.5 py-0.5 text-[11px] text-[var(--n-text)]">
                 <Cpu className="h-3 w-3 text-[var(--n-accent)]" />+{nanoFoundCount} Nano
               </span>
             )}
-            <span className="font-mono tabular-nums">
-              {redaction.shieldTimeMs < 1 ? '<1ms' : `${redaction.shieldTimeMs}ms`} local
-            </span>
+            {hasContent && (
+              <span className="font-mono tabular-nums">
+                {redaction.shieldTimeMs < 1 ? '<1ms' : `${redaction.shieldTimeMs}ms`} local
+              </span>
+            )}
           </div>
         </div>
 
@@ -595,7 +614,7 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
 
         {/* TAB 1: SAFE DOCUMENT (Instant Redacted File / Text Preview — Zero AI Wait!) */}
         {outputTab === 'safe_doc' ? (
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div role="tabpanel" className="flex min-h-0 flex-1 flex-col">
             {originalFile ? (
               <Suspense
                 fallback={
@@ -614,73 +633,65 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
                   manualPdfBoxes={manualPdfBoxes}
                   lockedVisualMode="redacted"
                   allowDrawBox={false}
+                  showPageStrip={false}
+                  scrollContainerRef={previewScrollRef}
+                  onScrollSync={onPreviewScrollSync}
                   onWhitelistValue={onWhitelistValue}
                   onRestoreWhitelisted={onRestoreWhitelisted}
                 />
               </Suspense>
+            ) : hasContent ? (
+              <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-[var(--n-border)] bg-[var(--n-surface)]/45 p-3.5 text-[14px] leading-[1.65] text-[var(--n-text)]">
+                <HighlightedRedactedText
+                  text={
+                    effectiveRehydrate
+                      ? rehydrateLocally(redaction.redactedText, vault)
+                      : redaction.redactedText
+                  }
+                  vaultLookup={vaultLookup}
+                />
+              </div>
             ) : (
-              <div className="flex min-h-0 flex-1 flex-col">
-                <div className="mb-2 flex shrink-0 items-center justify-between gap-2 text-[12px] text-[var(--n-muted)]">
-                  <span>Click any highlighted token to peek the original value locally.</span>
-                  {hasVaultItems && (
-                    <button
-                      type="button"
-                      onClick={onToggleRehydrate}
-                      className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11.5px] font-medium text-[var(--n-text)] transition hover:bg-[var(--n-hover)]"
-                    >
-                      {effectiveRehydrate ? (
-                        <EyeOff className="h-3 w-3" />
-                      ) : (
-                        <Eye className="h-3 w-3" />
-                      )}
-                      {effectiveRehydrate ? 'Hide originals' : 'Peek all'}
-                    </button>
-                  )}
+              <div className="flex min-h-[220px] flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-[var(--n-border)] bg-[var(--n-surface)]/30 px-6 text-center">
+                <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--n-accent-soft)] text-[var(--n-accent)]">
+                  <ShieldCheck className="h-5 w-5" />
                 </div>
-                <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-[var(--n-border)] bg-[var(--n-surface)]/45 p-3.5 text-[14px] leading-[1.65] text-[var(--n-text)]">
-                  {redaction.redactedText ? (
-                    <HighlightedRedactedText
-                      text={
-                        effectiveRehydrate
-                          ? rehydrateLocally(redaction.redactedText, vault)
-                          : redaction.redactedText
-                      }
-                      vaultLookup={vaultLookup}
-                    />
-                  ) : (
-                    <p className="text-[var(--n-muted)]">
-                      Upload a file or paste text on the left — your sanitized safe document appears here immediately.
-                    </p>
-                  )}
-                </div>
+                <h3 className="text-[14.5px] font-semibold text-[var(--n-text)]">
+                  Ready to sanitize locally
+                </h3>
+                <p className="mt-1 max-w-xs text-[12.5px] leading-relaxed text-[var(--n-muted)]">
+                  Upload a file or paste confidential text on the left. Your redacted document will appear here immediately for 1-click export.
+                </p>
               </div>
             )}
 
-            {/* Subtle Footer Prompt for Optional AI Risk Check */}
-            <div className="mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--n-border)] pt-2.5 text-[12px]">
-              <span className="text-[var(--n-muted)]">
-                Want an AI compliance &amp; leak risk summary on masked tokens (0 B raw PII)?
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  onOutputTabChange('ai_check');
-                  if (!result && !running && rawText.trim()) {
-                    onRunPipeline();
-                  }
-                }}
-                disabled={!rawText.trim() || running}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] px-2.5 py-1 text-[12px] font-medium text-[var(--n-text)] transition hover:border-[var(--n-accent)] hover:text-[var(--n-accent)] disabled:opacity-40"
-              >
-                <Sparkles className="h-3 w-3 text-[var(--n-accent)]" />
-                {result ? 'View AI risk check' : 'Run AI risk check'}
-                <ArrowRight className="h-3 w-3" />
-              </button>
-            </div>
+            {/* Subtle Footer Prompt for Optional AI Risk Check (only when content exists) */}
+            {hasContent && (
+              <div className="mt-2.5 flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--n-border)] pt-2 text-[12px]">
+                <span className="text-[var(--n-muted)]">
+                  Optional: check compliance risks on masked tokens (0 B raw PII)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOutputTabChange('ai_check');
+                    if (!result && !running && rawText.trim()) {
+                      onRunPipeline();
+                    }
+                  }}
+                  disabled={!rawText.trim() || running}
+                  className="inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] px-2.5 py-1 text-[12px] font-medium text-[var(--n-text)] transition hover:border-[var(--n-accent)] hover:text-[var(--n-accent)] disabled:opacity-40"
+                >
+                  <Sparkles className="h-3 w-3 text-[var(--n-accent)]" />
+                  {result ? 'View AI risk check' : 'Run AI risk check'}
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           /* TAB 2: OPTIONAL ON-DEMAND HYBRID AI RISK CHECK */
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div role="tabpanel" className="flex min-h-0 flex-1 flex-col">
             {/* Compact AI Control Bar */}
             <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--n-border)] bg-[var(--n-surface)] px-3 py-2">
               <div className="flex items-center gap-1">

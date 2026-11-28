@@ -109,7 +109,7 @@ const InteractiveTokenChip: React.FC<TokenChipProps> = memo(
         }`}
       >
         <span>{peek ? entry.original : token}</span>
-        <span className="font-sans text-[9.5px] font-normal opacity-65">
+        <span className="font-sans text-[9.5px] font-medium opacity-90">
           {sourceLabel(entry.source)}
         </span>
       </button>

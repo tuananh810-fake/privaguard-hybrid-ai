@@ -1,4 +1,4 @@
-import React, { memo, useEffect } from 'react';
+import React, { memo, useEffect, useRef } from 'react';
 import { Eye, KeyRound, RotateCcw, Shield, X } from 'lucide-react';
 import { CategoryFilter, PiiCategory, RedactionResult } from '../services/piiVault';
 
@@ -48,12 +48,41 @@ export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
     onOpenDebugModal,
     onClose,
   }) => {
+    const asideRef = useRef<HTMLElement>(null);
+    const closeBtnRef = useRef<HTMLButtonElement>(null);
+
     useEffect(() => {
+      const prevFocused = document.activeElement as HTMLElement | null;
+      closeBtnRef.current?.focus();
+
       const onKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') onClose();
+        if (e.key === 'Escape') {
+          onClose();
+          return;
+        }
+        if (e.key === 'Tab' && asideRef.current) {
+          const focusables = Array.from(
+            asideRef.current.querySelectorAll<HTMLElement>(
+              'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+            )
+          );
+          if (focusables.length === 0) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (e.shiftKey && (document.activeElement === first || !asideRef.current.contains(document.activeElement))) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && (document.activeElement === last || !asideRef.current.contains(document.activeElement))) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
       };
       window.addEventListener('keydown', onKeyDown);
-      return () => window.removeEventListener('keydown', onKeyDown);
+      return () => {
+        window.removeEventListener('keydown', onKeyDown);
+        prevFocused?.focus?.();
+      };
     }, [onClose]);
 
     return (
@@ -65,6 +94,7 @@ export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
         onClick={onClose}
       >
         <aside
+          ref={asideRef}
           className="flex h-full w-full max-w-md flex-col overscroll-contain border-l border-[var(--n-border)] bg-[var(--n-bg)]"
           onClick={(e) => e.stopPropagation()}
         >
@@ -76,9 +106,10 @@ export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
               </h2>
             </div>
             <button
+              ref={closeBtnRef}
               type="button"
               onClick={onClose}
-              className="rounded-md p-1 text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
+              className="rounded-md p-1.5 text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]"
               aria-label="Close protection rules"
             >
               <X className="h-4 w-4" />
@@ -173,8 +204,9 @@ export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
                       <button
                         type="button"
                         onClick={() => onWhitelistValue(entry.original)}
+                        aria-label={`Keep ${entry.token} visible`}
                         title="Keep this item visible (do not redact)"
-                        className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--n-border)] bg-[var(--n-bg)] px-2 py-0.5 font-sans text-[11px] font-medium text-[var(--n-text)] transition hover:border-[var(--n-accent)]"
+                        className="inline-flex min-h-[26px] shrink-0 items-center gap-1 rounded border border-[var(--n-border)] bg-[var(--n-bg)] px-2 py-0.5 font-sans text-[11px] font-medium text-[var(--n-text)] transition hover:border-[var(--n-accent)]"
                       >
                         <Eye className="h-3 w-3 text-[var(--n-accent)]" />
                         Keep
