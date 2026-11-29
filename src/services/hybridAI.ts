@@ -294,7 +294,7 @@ async function runSingleStream(
             generationConfig: {
               responseMimeType: 'application/json',
               responseSchema: SECURITY_AUDIT_SCHEMA,
-              maxOutputTokens: 1024,
+              maxOutputTokens: 4096,
               temperature: 0.2,
             },
           }
@@ -359,8 +359,21 @@ async function runSingleStream(
     const inferenceSource = detectSource(finalResp.inferenceSource, modeKey);
     const wasMockEcho = detectedMockEcho || isMockNanoEcho(rawText);
 
-    const structuredAudit =
+    let structuredAudit: StructuredAuditReport | null =
       useStructuredAudit && !wasMockEcho ? parseStructuredAudit(rawText) : null;
+    if (!structuredAudit && useStructuredAudit && !wasMockEcho) {
+      const recovered = parsePartialStructuredAudit(rawText);
+      if (recovered?.riskLevel && recovered.summary) {
+        structuredAudit = {
+          riskLevel: recovered.riskLevel,
+          riskScore: recovered.riskScore ?? 75,
+          summary: recovered.summary,
+          complianceFrameworks: recovered.complianceFrameworks,
+          findings: recovered.findings,
+          remediations: recovered.remediations,
+        };
+      }
+    }
     const finalText = structuredAudit ? structuredAuditToMarkdown(structuredAudit) : rawText;
 
     const sanitized = sanitizeNanoResult({
@@ -473,6 +486,7 @@ export async function generateHybridStream(
 
   const storeInCache = (entry: HybridResponse) => {
     if (!shouldCacheHybridResponse(entry)) return;
+    if (useStructuredAudit && !isStrictOffline && !entry.structuredAudit) return;
     if (responseCache.size >= MAX_CACHE_ENTRIES) {
       const firstKey = responseCache.keys().next().value;
       if (firstKey) responseCache.delete(firstKey);
