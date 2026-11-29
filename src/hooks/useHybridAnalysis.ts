@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { prewarmAppCheck, type RemoteSettings } from '../firebase';
+import type { RemoteSettings } from '../firebase';
 import {
   buildVaultLookup,
   CategoryFilter,
@@ -118,7 +118,9 @@ export function useHybridAnalysis({
     let cancelled = false;
 
     const initIdleServices = () => {
-      prewarmAppCheck();
+      import('../firebase')
+        .then((m) => m.prewarmAppCheck())
+        .catch(() => {});
       loadHistoryStore()
         .then((mod) => {
           if (cancelled) return;

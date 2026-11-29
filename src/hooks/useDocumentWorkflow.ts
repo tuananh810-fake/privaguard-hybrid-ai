@@ -455,8 +455,9 @@ export function useDocumentWorkflow({
         a.click();
         URL.revokeObjectURL(url);
         const protectedTotal = redacted.contextAnalysis.activeVault.length + manualPdfBoxes.length;
+        const warningSuffix = redacted.exportWarning ? ` · ${redacted.exportWarning}` : '';
         setExportNotice(
-          `Exported ${redacted.fileName} · ${protectedTotal} item${protectedTotal === 1 ? '' : 's'} protected · 0 leaks`
+          `Exported ${redacted.fileName} · ${protectedTotal} item${protectedTotal === 1 ? '' : 's'} protected · 0 leaks${warningSuffix}`
         );
       } catch (err) {
         onError(err instanceof Error ? err.message : String(err));

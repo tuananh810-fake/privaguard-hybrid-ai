@@ -11,9 +11,13 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { loadRemoteSettings, RemoteSettings } from './firebase';
-import { FAST_CLOUD_MODEL } from './services/hybridHelpers';
-import type { ModeKey, NanoAvailability } from './services/hybridAI';
+import type { RemoteSettings } from './firebase';
+import {
+  checkChromeNanoAvailability,
+  FAST_CLOUD_MODEL,
+  type NanoAvailability,
+} from './services/hybridHelpers';
+import type { ModeKey } from './services/hybridAI';
 import { DocumentInputPanel, SourceTabKey } from './components/DocumentInputPanel';
 import { AnalysisOutputPanel, OutputTabKey } from './components/AnalysisOutputPanel';
 import { useDocumentWorkflow } from './hooks/useDocumentWorkflow';
@@ -132,8 +136,7 @@ export default function App() {
     window.addEventListener('offline', onOffline);
     window.addEventListener('privaguard:sw-updated', onSwUpdated);
 
-    import('./services/hybridAI')
-      .then((m) => m.checkChromeNanoAvailability())
+    checkChromeNanoAvailability()
       .then((status) => setNanoStatus(status))
       .catch(() => setNanoStatus('unavailable'));
 
@@ -146,9 +149,16 @@ export default function App() {
 
   useEffect(() => {
     if (isOnDeviceMode) return;
-    loadRemoteSettings()
-      .then((cfg) => setRemoteSettings(cfg))
+    let cancelled = false;
+    import('./firebase')
+      .then((m) => m.loadRemoteSettings())
+      .then((cfg) => {
+        if (!cancelled) setRemoteSettings(cfg);
+      })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [isOnDeviceMode]);
 
   const handleBeforeDocumentReset = useCallback(() => {
@@ -455,6 +465,7 @@ export default function App() {
             ignoredValues={doc.ignoredValues}
             onWhitelistValue={doc.handleWhitelistValue}
             onRestoreWhitelisted={doc.handleRestoreWhitelisted}
+            nanoStatus={nanoStatus}
             isLocalhost={isLocalhost}
             onOpenDebugModal={() => setShowDebugModal(true)}
             onClose={() => setShowRulesDrawer(false)}

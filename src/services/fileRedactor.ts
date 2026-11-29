@@ -48,6 +48,7 @@ export interface RedactedFileResult {
   contextAnalysis: ContextGuardAnalysis;
   metadataStripped: boolean;
   processingMs: number;
+  exportWarning?: string;
 }
 
 export interface PdfTextSpanItem {
@@ -248,10 +249,11 @@ export async function redactPdfBuffer(
   bytes: Uint8Array;
   analysis: ContextGuardAnalysis;
   pagesRedacted: number;
+  totalPages: number;
   boxesDrawn: number;
   metadataStripped: boolean;
 }> {
-  const maxPages = options.maxPages ?? 25;
+  const maxPages = options.maxPages ?? 120;
   const scale = options.scale ?? 1.6;
   const jpegQuality = options.jpegQuality ?? 0.88;
   const manualBoxes = options.manualBoxes ?? [];
@@ -269,14 +271,63 @@ export async function redactPdfBuffer(
   let pageTexts: string[];
   let cachedPageProxies: Array<SharedPdfPageProxy | null>;
 
+  const extractSinglePdfPage = async (pdf: SharedPdfDocumentProxy, pageNum: number) => {
+    const page = await pdf.getPage(pageNum);
+    const content = await page.getTextContent();
+    const items: PdfTextSpanItem[] = [];
+    for (const rawItem of content.items) {
+      if (
+        rawItem &&
+        typeof rawItem === 'object' &&
+        'str' in rawItem &&
+        typeof (rawItem as { str?: unknown }).str === 'string' &&
+        (rawItem as { str: string }).str
+      ) {
+        const ri = rawItem as {
+          str: string;
+          transform?: number[];
+          width?: number;
+          height?: number;
+        };
+        items.push({
+          str: ri.str,
+          transform: Array.isArray(ri.transform) ? ri.transform : [1, 0, 0, 1, 0, 0],
+          width: typeof ri.width === 'number' ? ri.width : 0,
+          height: typeof ri.height === 'number' ? ri.height : 0,
+        });
+      }
+    }
+    return {
+      page,
+      items,
+      text: reconstructPdfPageText(content.items as RawPdfTextItem[]),
+    };
+  };
+
   if (cachedPdf && cachedPdf.pageCount > 0) {
-    // Zero re-parse path: reuse live DocumentSession PDF handle, bytes, and pre-extracted page items!
+    // Zero re-parse for already-cached preview pages, plus seamless extraction of remaining pages
+    // beyond the 25-page preview cap so multi-page contracts export completely without truncation.
     srcPdf = cachedPdf.pdfProxy;
     bytesCopy = cachedPdf.bytes;
-    pageCount = Math.min(cachedPdf.pageCount, maxPages);
-    pageItemsList = cachedPdf.pageItems.slice(0, pageCount);
-    pageTexts = cachedPdf.pageTexts.slice(0, pageCount);
-    cachedPageProxies = Array.from({ length: pageCount }, () => null);
+    const totalPdfPages = srcPdf.numPages || cachedPdf.pageCount;
+    pageCount = Math.min(totalPdfPages, maxPages);
+    const cachedCount = Math.min(cachedPdf.pageItems.length, pageCount);
+    pageItemsList = cachedPdf.pageItems.slice(0, cachedCount);
+    pageTexts = cachedPdf.pageTexts.slice(0, cachedCount);
+    cachedPageProxies = Array.from({ length: cachedCount }, () => null);
+
+    if (pageCount > cachedCount) {
+      const extraPages = await Promise.all(
+        Array.from({ length: pageCount - cachedCount }, (_, idx) =>
+          extractSinglePdfPage(srcPdf, cachedCount + idx + 1)
+        )
+      );
+      for (const ep of extraPages) {
+        pageItemsList.push(ep.items);
+        pageTexts.push(ep.text);
+        cachedPageProxies.push(ep.page);
+      }
+    }
   } else {
     const pdfjsLib = isBrowserEnv
       ? await import('pdfjs-dist')
@@ -302,46 +353,15 @@ export async function redactPdfBuffer(
 
     // Extract text spans across all pages in parallel for 2-3x faster scanning
     const extractedPages = await Promise.all(
-      Array.from({ length: pageCount }, async (_, idx) => {
-        const page = await srcPdf.getPage(idx + 1);
-        const content = await page.getTextContent();
-        const items: PdfTextSpanItem[] = [];
-        const strings: string[] = [];
-        for (const rawItem of content.items) {
-          if (
-            rawItem &&
-            typeof rawItem === 'object' &&
-            'str' in rawItem &&
-            typeof (rawItem as { str?: unknown }).str === 'string' &&
-            (rawItem as { str: string }).str
-          ) {
-            const ri = rawItem as {
-              str: string;
-              transform?: number[];
-              width?: number;
-              height?: number;
-            };
-            items.push({
-              str: ri.str,
-              transform: Array.isArray(ri.transform) ? ri.transform : [1, 0, 0, 1, 0, 0],
-              width: typeof ri.width === 'number' ? ri.width : 0,
-              height: typeof ri.height === 'number' ? ri.height : 0,
-            });
-            strings.push(ri.str);
-          }
-        }
-        return {
-          page,
-          items,
-          text: reconstructPdfPageText(content.items as RawPdfTextItem[]),
-        };
-      })
+      Array.from({ length: pageCount }, (_, idx) => extractSinglePdfPage(srcPdf, idx + 1))
     );
 
     pageItemsList = extractedPages.map((ep) => ep.items);
     pageTexts = extractedPages.map((ep) => ep.text);
     cachedPageProxies = extractedPages.map((ep) => ep.page);
   }
+
+  const totalPages = srcPdf.numPages || pageCount;
 
   const fullText = pageTexts.filter(Boolean).join('\n\n');
   const analysis = analyzeWithContextGuard(fullText, options);
@@ -357,6 +377,7 @@ export async function redactPdfBuffer(
       bytes: bytesCopy,
       analysis,
       pagesRedacted: 0,
+      totalPages,
       boxesDrawn: 0,
       metadataStripped: false,
     };
@@ -534,6 +555,7 @@ export async function redactPdfBuffer(
     bytes: outBytes,
     analysis,
     pagesRedacted: pageCount,
+    totalPages,
     boxesDrawn,
     metadataStripped: true,
   };
@@ -602,6 +624,10 @@ export async function redactFileLocally(
     const res = await redactPdfBuffer(buffer, options);
     const outMime = 'application/pdf';
     const blob = new Blob([res.bytes.buffer as ArrayBuffer], { type: outMime });
+    const exportWarning =
+      res.totalPages > res.pagesRedacted
+        ? `Exported first ${res.pagesRedacted} of ${res.totalPages} pages`
+        : undefined;
     return {
       blob,
       fileName: safeOutputName(file.name),
@@ -610,6 +636,7 @@ export async function redactFileLocally(
       contextAnalysis: res.analysis,
       metadataStripped: res.metadataStripped,
       processingMs: Number(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - started).toFixed(1)),
+      ...(exportWarning ? { exportWarning } : {}),
     };
   }
 

@@ -1,14 +1,16 @@
 import { getGenerativeModel, InferenceMode, OnDeviceParams, Part, Schema } from 'firebase/ai';
-import { ai } from '../firebase';
+import { getFirebaseAI } from '../firebase';
 import {
   AnalysisTask,
   buildResponseCacheKey,
   buildTaskPrompt,
+  checkChromeNanoAvailability,
   CLOUD_TTFT_TIMEOUT_MS,
   extractRiskBanner,
   FAST_CLOUD_MODEL,
   isMockNanoEcho,
   markCloudModelStalled,
+  NanoAvailability,
   ParsedRiskBanner,
   parsePartialStructuredAudit,
   parseStructuredAudit,
@@ -26,6 +28,7 @@ import {
 
 export type {
   AnalysisTask,
+  NanoAvailability,
   ParsedRiskBanner,
   PartialStructuredAudit,
   StructuredAuditReport,
@@ -34,6 +37,7 @@ export type {
 };
 export {
   buildTaskPrompt,
+  checkChromeNanoAvailability,
   extractRiskBanner,
   FAST_CLOUD_MODEL,
   parsePartialStructuredAudit,
@@ -42,8 +46,6 @@ export {
 };
 
 export type ModeKey = 'PREFER_ON_DEVICE' | 'ONLY_ON_DEVICE' | 'PREFER_IN_CLOUD' | 'ONLY_IN_CLOUD';
-
-export type NanoAvailability = 'available' | 'downloadable' | 'downloading' | 'unavailable';
 
 export type FallbackReason = 'rate_limit' | 'ttft_timeout' | 'cooldown_bypass';
 
@@ -159,35 +161,6 @@ export function toInferenceMode(key: ModeKey): InferenceMode {
     default:
       return InferenceMode.PREFER_ON_DEVICE;
   }
-}
-
-export async function checkChromeNanoAvailability(): Promise<NanoAvailability> {
-  try {
-    const g = globalThis as unknown as {
-      LanguageModel?: { availability?: (opts?: unknown) => Promise<string> };
-      ai?: { languageModel?: { capabilities?: () => Promise<{ available: string }> } };
-    };
-    if (g.LanguageModel?.availability) {
-      let rawStatus: string;
-      try {
-        rawStatus = await g.LanguageModel.availability(NANO_OUTPUT_LANG_OPTIONS);
-      } catch {
-        rawStatus = await g.LanguageModel.availability();
-      }
-      const status = rawStatus.toLowerCase();
-      if (status === 'available' || status === 'readily') return 'available';
-      if (status === 'downloading') return 'downloading';
-      if (status === 'downloadable' || status === 'after-download') return 'downloadable';
-    }
-    if (g.ai?.languageModel?.capabilities) {
-      const caps = await g.ai.languageModel.capabilities();
-      if (caps.available === 'readily') return 'available';
-      if (caps.available === 'after-download') return 'downloadable';
-    }
-  } catch {
-    // Ignore unsupported browser errors
-  }
-  return 'unavailable';
 }
 
 function detectSource(rawSource: string | undefined, modeKey: ModeKey): HybridResponse['inferenceSource'] {
@@ -309,7 +282,8 @@ async function runSingleStream(
   let ttftMs = 0;
   const systemInstruction = getSystemInstruction(systemPromptStyle);
 
-  const model = getGenerativeModel(ai, {
+  const aiClient = getFirebaseAI({ ensureAppCheck: modeKey !== 'ONLY_ON_DEVICE' });
+  const model = getGenerativeModel(aiClient, {
     mode: toInferenceMode(modeKey),
     onDeviceParams: buildOnDeviceParams(systemInstruction),
     inCloudParams: {
@@ -407,7 +381,9 @@ async function runSingleStream(
     if (isRateLimitOrTransientError(streamErr) || isOnDeviceInputTooLargeError(streamErr)) {
       throw streamErr;
     }
-    const fallbackModel = getGenerativeModel(ai, {
+    const fallbackModel = getGenerativeModel(
+      getFirebaseAI({ ensureAppCheck: modeKey !== 'ONLY_ON_DEVICE' }),
+      {
       mode: toInferenceMode(modeKey),
       onDeviceParams: buildOnDeviceParams(systemInstruction),
       inCloudParams: {
@@ -639,7 +615,7 @@ export async function generateFollowUpStream(
 }
 
 export function createOnDeviceNanoModel() {
-  return getGenerativeModel(ai, {
+  return getGenerativeModel(getFirebaseAI({ ensureAppCheck: false }), {
     mode: InferenceMode.ONLY_ON_DEVICE,
     onDeviceParams: {
       createOptions: {

@@ -2,6 +2,7 @@ import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, KeyRound, Plus, RotateCcw, Search, Shield, X } from 'lucide-react';
 import { CategoryFilter, PiiCategory, RedactionResult } from '../services/piiVault';
 import type { MaskStyle, RedactionProfile } from '../services/sensitivityEngine';
+import type { NanoAvailability } from '../services/hybridHelpers';
 
 const PROFILE_OPTIONS: { id: RedactionProfile; label: string; desc: string }[] = [
   { id: 'standard', label: 'Standard', desc: 'Best for AI — hides PII, keeps dates & totals' },
@@ -38,6 +39,7 @@ interface ProtectionDrawerProps {
   ignoredValues: string[];
   onWhitelistValue: (val: string) => void;
   onRestoreWhitelisted: (val: string) => void;
+  nanoStatus: NanoAvailability;
   isLocalhost: boolean;
   onOpenDebugModal: () => void;
   onClose: () => void;
@@ -65,6 +67,7 @@ export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
     ignoredValues,
     onWhitelistValue,
     onRestoreWhitelisted,
+    nanoStatus,
     isLocalhost,
     onOpenDebugModal,
     onClose,
@@ -412,6 +415,23 @@ export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
                   </div>
                 </div>
               )}
+            </section>
+
+            <section className="border-t border-[var(--n-border)] pt-4">
+              <div className="rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] px-3 py-2 text-[11.5px] text-[var(--n-muted)]">
+                <div className="font-medium text-[var(--n-text)]">
+                  {nanoStatus === 'available'
+                    ? 'Engine: Local Context Guard + Chrome Gemini Nano'
+                    : nanoStatus === 'downloading'
+                      ? 'Engine: Local Context Guard (Gemini Nano downloading…)'
+                      : 'Engine: Deterministic Local Context Guard (Tier 0 / 1 / 1.5)'}
+                </div>
+                <div className="mt-0.5 text-[11px]">
+                  {nanoStatus === 'available'
+                    ? 'On-device semantic discovery is active for free-form names, organizations & addresses.'
+                    : 'Chrome Built-in Gemini Nano is unavailable in this browser. Deterministic VI+EN rules, schema-aware tables & manual cover boxes remain 100% local.'}
+                </div>
+              </div>
             </section>
 
             {isLocalhost && (

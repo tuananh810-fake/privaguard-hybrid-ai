@@ -1,19 +1,46 @@
 export type AnalysisTask = 'executive' | 'risk_audit' | 'action_plan' | 'quick_offline';
 
+export type NanoAvailability = 'available' | 'downloadable' | 'downloading' | 'unavailable';
+
 export const FAST_CLOUD_MODEL = 'gemini-3.5-flash-lite';
 export const CLOUD_TTFT_TIMEOUT_MS = 6_000;
 export const STALLED_MODEL_COOLDOWN_MS = 3 * 60_000;
 
-export function selectPreferredCloudModel(
-  cloudModelPref: 'auto' | 'gemini-3.6-flash' | 'gemini-3.5-flash-lite',
-  modeKey: string,
-  remoteDefaultModel: string
-): string {
-  if (cloudModelPref !== 'auto') return cloudModelPref;
-  if (modeKey === 'PREFER_IN_CLOUD' || modeKey === 'ONLY_IN_CLOUD') {
-    return FAST_CLOUD_MODEL;
+const NANO_AVAILABILITY_OPTIONS = {
+  expectedOutputs: [{ type: 'text' as const, languages: ['en'] }],
+};
+
+/**
+ * Checks Chrome Built-in Gemini Nano availability directly via the browser Prompt API
+ * without loading Firebase SDKs (0 network requests, safe in strict On-Device mode).
+ */
+export async function checkChromeNanoAvailability(): Promise<NanoAvailability> {
+  try {
+    const g = globalThis as unknown as {
+      LanguageModel?: { availability?: (opts?: unknown) => Promise<string> };
+      ai?: { languageModel?: { capabilities?: () => Promise<{ available: string }> } };
+    };
+    if (g.LanguageModel?.availability) {
+      let rawStatus: string;
+      try {
+        rawStatus = await g.LanguageModel.availability(NANO_AVAILABILITY_OPTIONS);
+      } catch {
+        rawStatus = await g.LanguageModel.availability();
+      }
+      const status = rawStatus.toLowerCase();
+      if (status === 'available' || status === 'readily') return 'available';
+      if (status === 'downloading') return 'downloading';
+      if (status === 'downloadable' || status === 'after-download') return 'downloadable';
+    }
+    if (g.ai?.languageModel?.capabilities) {
+      const caps = await g.ai.languageModel.capabilities();
+      if (caps.available === 'readily') return 'available';
+      if (caps.available === 'after-download') return 'downloadable';
+    }
+  } catch {
+    // Ignore unsupported browser errors
   }
-  return remoteDefaultModel;
+  return 'unavailable';
 }
 
 export function markCloudModelStalled(
@@ -22,17 +49,6 @@ export function markCloudModelStalled(
   now = Date.now()
 ): void {
   stalledModels.set(model, now);
-}
-
-export function clearStalledCloudModel(
-  stalledModels: Map<string, number>,
-  model?: string
-): void {
-  if (model) {
-    stalledModels.delete(model);
-  } else {
-    stalledModels.clear();
-  }
 }
 
 export function buildResponseCacheKey(

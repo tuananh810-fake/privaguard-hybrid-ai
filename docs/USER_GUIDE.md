@@ -1,4 +1,4 @@
-# PrivaGuard AI — User Guide (v8.5)
+# PrivaGuard AI — User Guide (v8.6)
 
 > **Safe-Document-First Hybrid AI Studio — sanitize confidential files locally in browser RAM, export in your exact format, and run Cloud AI with 0 detected raw PII leaving your device.**
 
@@ -20,7 +20,7 @@ npm run dev
 ```
 Open `http://localhost:5173`. If Firebase App Check blocks requests on `localhost`, open **`Rules`** in the top bar and paste your App Check Debug Token.
 
-Run the full verification gate (TypeScript, 52 unit tests, regex eval, context eval, 1,000-doc stress test, and production build):
+Run the full verification gate (TypeScript, 55 unit tests, regex eval, context eval, 1,000-doc stress test, and production build):
 ```bash
 npm run verify
 ```
@@ -57,12 +57,12 @@ Your sanitized document appears immediately on the right side-by-side with the s
   - **Output mask style:** Switch between **`[TOKEN_1]`** (preserves entity links for AI & click-to-peek) and **`██████`** (solid blackout across Text, PDF, DOCX, XLSX, CSV, and JSON).
   - **Hide custom word (`+ Hide`):** Instantly mask any project codename, class code, or internal keyword across all formats.
   - **Searchable RAM Vault:** Filter hidden items by name, ID, or token and whitelist individual entries with 1 click.
-- **Export (`Export safe file` or `Copy safe`):** Download in the **exact original format** (`.pdf`, `.docx`, `.xlsx`, `.csv`, `.json`) or convert cross-format to `.pdf`, `.docx`, `.md`, `.txt`, or `.json` — with document metadata (`core.xml`, `app.xml`, PDF author/title) scrubbed locally.
+- **Export (`Export safe file` or `Copy safe`):** Download in the **exact original format** (`.pdf` up to 120 pages seamlessly beyond the fast 25-page preview, `.docx`, `.xlsx` including charts/definedNames/tab names/pivotCache, `.csv`, `.json`) or convert cross-format to `.pdf`, `.docx`, `.md`, `.txt`, or `.json` — with document metadata (`core.xml`, `app.xml`, PDF author/title) scrubbed locally.
 
 ### Step 3 — Optional Hybrid AI Risk Check (`AI risk check` Tab)
 Switch to **`AI risk check`** whenever you want a structured SOC2/GDPR/HIPAA/PCI-DSS/OWASP audit or executive summary on your safe tokens:
 - **`Hybrid` mode (Topbar):** Local redaction + silent on-device Nano + Cloud Gemini streaming JSON Risk Card over safe tokens (`0 detected raw PII` sent). Click any `[TOKEN_N]` chip to peek locally or toggle **`Peek all`**, ask follow-up questions (automatically scrubbed locally too), and optionally save an **Anonymized Cloud Snapshot** to **`History`**.
-- **`On-Device` mode (Topbar):** Persisted across reloads. Enforces **strict zero-network operation** (blocks Remote Config, App Check, and Firestore background calls) and runs AI strictly via on-device Gemini Nano.
+- **`On-Device` mode (Topbar):** Persisted across reloads. Lazily defers all Firebase SDK initialization (`App`, `App Check`, `Remote Config`, `Firestore`, `AI`) so reloading in `On-Device` mode emits **0 outbound cloud requests** and runs strictly offline via PWA + Chrome Built-in Gemini Nano.
 
 ---
 

@@ -1,4 +1,4 @@
-import { getAuth, onAuthStateChanged, signInAnonymously } from 'firebase/auth';
+import { getAuth, onAuthStateChanged, signInAnonymously, type Auth } from 'firebase/auth';
 import {
   addDoc,
   collection,
@@ -10,8 +10,9 @@ import {
   serverTimestamp,
   Timestamp,
   where,
+  type Firestore,
 } from 'firebase/firestore';
-import { app } from '../firebase';
+import { getFirebaseApp, getFirebaseAppCheck } from '../firebase';
 import {
   AnalysisPayloadInput,
   SanitizedAnalysisPayload,
@@ -41,8 +42,24 @@ export interface SavedAnalysis {
 const COLLECTION = 'privaguard_analyses';
 const WORKSPACE_STORAGE_KEY = 'privaguard_workspace_id';
 
-const db = getFirestore(app);
-const auth = getAuth(app);
+let cachedDb: Firestore | null = null;
+let cachedAuth: Auth | null = null;
+
+function getDb(): Firestore {
+  if (!cachedDb) {
+    getFirebaseAppCheck();
+    cachedDb = getFirestore(getFirebaseApp());
+  }
+  return cachedDb;
+}
+
+function getAuthClient(): Auth {
+  if (!cachedAuth) {
+    getFirebaseAppCheck();
+    cachedAuth = getAuth(getFirebaseApp());
+  }
+  return cachedAuth;
+}
 
 let cachedUid: string | null = null;
 let authPromise: Promise<string | null> | null = null;
@@ -91,6 +108,7 @@ function formatFirestoreError(err: unknown): Error {
  */
 export async function ensureAnonymousUid(): Promise<string | null> {
   if (cachedUid) return cachedUid;
+  const auth = getAuthClient();
   if (auth.currentUser?.uid) {
     cachedUid = auth.currentUser.uid;
     return cachedUid;
@@ -142,7 +160,7 @@ export async function saveAnonymizedAnalysis(
     const uid = await ensureAnonymousUid();
     const workspaceId = (getWorkspaceId().trim() || 'default-session').slice(0, 128);
     const sanitized = sanitizeAnalysisPayload(entry);
-    const ref = await addDoc(collection(db, COLLECTION), {
+    const ref = await addDoc(collection(getDb(), COLLECTION), {
       ...sanitized,
       ownerUid: uid || workspaceId,
       workspaceId,
@@ -156,7 +174,7 @@ export async function saveAnonymizedAnalysis(
 
 export async function deleteSavedAnalysis(id: string): Promise<void> {
   try {
-    await deleteDoc(doc(db, COLLECTION, id));
+    await deleteDoc(doc(getDb(), COLLECTION, id));
   } catch (err) {
     throw formatFirestoreError(err);
   }
@@ -175,6 +193,7 @@ export function subscribeRecentAnalyses(
 
   ensureAnonymousUid().then((uid) => {
     if (cancelled) return;
+    const db = getDb();
     const workspaceId = getWorkspaceId();
     const q = uid
       ? query(collection(db, COLLECTION), where('ownerUid', '==', uid))

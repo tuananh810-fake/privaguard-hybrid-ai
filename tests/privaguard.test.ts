@@ -13,7 +13,7 @@ import {
 import {
   buildResponseCacheKey,
   buildTaskPrompt,
-  clearStalledCloudModel,
+  checkChromeNanoAvailability,
   CLOUD_TTFT_TIMEOUT_MS,
   extractRiskBanner,
   FAST_CLOUD_MODEL,
@@ -24,7 +24,6 @@ import {
   parseStructuredAudit,
   resolveEffectiveCloudModel,
   sanitizeNanoResult,
-  selectPreferredCloudModel,
   shouldApplyCloudTtftTimeout,
   shouldCacheHybridResponse,
   shouldEmitStreamChunk,
@@ -893,8 +892,10 @@ test('v7.0 model cache isolation & cooldown clear: fallback never poisons gemini
   const stalled = new Map<string, number>();
   markCloudModelStalled(stalled, 'gemini-3.6-flash', 1_000);
   assert.equal(isCloudModelCoolingDown(stalled, 'gemini-3.6-flash', STALLED_MODEL_COOLDOWN_MS, 20_000), true);
-  clearStalledCloudModel(stalled, 'gemini-3.6-flash');
-  assert.equal(isCloudModelCoolingDown(stalled, 'gemini-3.6-flash', STALLED_MODEL_COOLDOWN_MS, 20_000), false);
+  assert.equal(
+    isCloudModelCoolingDown(stalled, 'gemini-3.6-flash', STALLED_MODEL_COOLDOWN_MS, 1_000 + STALLED_MODEL_COOLDOWN_MS + 1),
+    false
+  );
 });
 
 test('v7.0 reconstructPdfPageText: preserves headings, line breaks, and paragraph gaps instead of flattening', () => {
@@ -1147,21 +1148,15 @@ test('v7.2 pure user document export: zero PrivaGuard commentary, zero synthetic
   assert.ok(!pdfAscii.includes('PrivaGuard AI Report'));
 });
 
-test('v7.5 Fast Cloud routing & concise structured audit prompt: routes Fast Cloud directly to Flash-Lite and honors explicit pins', () => {
-  // Auto + Fast Cloud (PREFER_IN_CLOUD / ONLY_IN_CLOUD) -> gemini-3.5-flash-lite directly (1x quota, avoids 3.6 peak 500s)
-  assert.equal(selectPreferredCloudModel('auto', 'PREFER_IN_CLOUD', 'gemini-3.6-flash'), FAST_CLOUD_MODEL);
-  assert.equal(selectPreferredCloudModel('auto', 'ONLY_IN_CLOUD', 'gemini-3.6-flash'), FAST_CLOUD_MODEL);
-  // Auto + Auto Hybrid (PREFER_ON_DEVICE) -> remote default (gemini-3.6-flash)
-  assert.equal(selectPreferredCloudModel('auto', 'PREFER_ON_DEVICE', 'gemini-3.6-flash'), 'gemini-3.6-flash');
-  // Explicit user pins are always honored
-  assert.equal(selectPreferredCloudModel('gemini-3.6-flash', 'PREFER_IN_CLOUD', 'gemini-3.6-flash'), 'gemini-3.6-flash');
-  assert.equal(selectPreferredCloudModel('gemini-3.5-flash-lite', 'PREFER_ON_DEVICE', 'gemini-3.6-flash'), 'gemini-3.5-flash-lite');
-
+test('v7.5 concise structured audit prompt & zero-Firebase Nano availability probe', async () => {
   // Tightened risk_audit prompt caps findings and remediations for low-latency structured JSON generation
   const prompt = buildTaskPrompt('Contract with [SECRET_1] and [EMAIL_1]', 'risk_audit', false);
   assert.ok(prompt.includes('at most 3 top findings'));
   assert.ok(prompt.includes('3 concrete remediation steps'));
   assert.ok(prompt.includes('[SECRET_1]'));
+  assert.equal(FAST_CLOUD_MODEL, 'gemini-3.5-flash-lite');
+  const nanoStatus = await checkChromeNanoAvailability();
+  assert.equal(nanoStatus, 'unavailable');
 });
 
 test('v7.6 incremental JSON streaming: parsePartialStructuredAudit emits live fields mid-stream', () => {
@@ -1661,4 +1656,100 @@ test('v8.5 extractCandidateTextForNano: Head + Tail sampling preserves Page 1 he
   assert.ok(sampled.includes('Elena Rostova'), 'Head entity on page 1 must be preserved');
   assert.ok(sampled.includes('Marcus Vance'), 'Tail signature-block entity on final page must be preserved');
   assert.ok(sampled.length <= 2450);
+});
+
+test('v8.6 Zero-network On-Device purity: firebase.ts has zero eager top-level init and App/useHybridAnalysis use dynamic imports', async () => {
+  const { readFileSync } = await import('node:fs');
+  const firebaseSrc = readFileSync(new URL('../src/firebase.ts', import.meta.url), 'utf8');
+  const appSrc = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const hookSrc = readFileSync(new URL('../src/hooks/useHybridAnalysis.ts', import.meta.url), 'utf8');
+
+  assert.ok(
+    !/^export const (app|appCheck|ai)\s*=/m.test(firebaseSrc),
+    'firebase.ts must not eagerly initialize app/appCheck/ai at module load'
+  );
+  assert.ok(
+    !/^import\s+(?!type\b)[^;\n]*from\s+['"]\.\/firebase['"]/m.test(appSrc),
+    'App.tsx must not statically import runtime symbols from ./firebase'
+  );
+  assert.ok(
+    !/^import\s+(?!type\b)[^;\n]*from\s+['"]\.\.\/firebase['"]/m.test(hookSrc),
+    'useHybridAnalysis.ts must not statically import runtime symbols from ../firebase'
+  );
+});
+
+test('v8.6 XLSX redactor scrubs xl/charts/chart*.xml inline labels and workbook <definedNames>', async () => {
+  const { default: JSZip } = await import('jszip');
+  const { redactXlsxBuffer } = await import('../src/services/xlsxRedactor.ts');
+
+  const zip = new JSZip();
+  zip.file(
+    'xl/workbook.xml',
+    '<?xml version="1.0" encoding="UTF-8"?><workbook><sheets><sheet name="Summary" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="Owner_Email">"an.nguyen@fpt.com.vn"</definedName></definedNames></workbook>'
+  );
+  zip.file(
+    'xl/sharedStrings.xml',
+    '<?xml version="1.0" encoding="UTF-8"?><sst><si><t>Full Name</t></si><si><t>Email</t></si><si><t>Nguyen Van An</t></si><si><t>an.nguyen@fpt.com.vn</t></si></sst>'
+  );
+  zip.file(
+    'xl/worksheets/sheet1.xml',
+    '<?xml version="1.0" encoding="UTF-8"?><worksheet><sheetData>' +
+      '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>' +
+      '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2" t="s"><v>3</v></c></row>' +
+      '</sheetData></worksheet>'
+  );
+  zip.file(
+    'xl/charts/chart1.xml',
+    '<?xml version="1.0" encoding="UTF-8"?><c:chartSpace><c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>Salary Chart for Nguyen Van An (an.nguyen@fpt.com.vn)</a:t></a:r></a:p></c:rich></c:tx></c:title><c:ser><c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Nguyen Van An</c:v></c:pt></c:strCache></c:strRef></c:cat></c:ser></c:chart></c:chartSpace>'
+  );
+
+  const srcBuf = (await zip.generateAsync({ type: 'arraybuffer' })) as ArrayBuffer;
+  const outXlsx = await redactXlsxBuffer(srcBuf, { redactionProfile: 'standard' });
+  const outZip = await JSZip.loadAsync(outXlsx.bytes);
+  const outChart = await outZip.file('xl/charts/chart1.xml')!.async('string');
+  const outWb = await outZip.file('xl/workbook.xml')!.async('string');
+
+  assert.ok(!outChart.includes('Nguyen Van An'), 'Chart title/series PII must be redacted');
+  assert.ok(!outChart.includes('an.nguyen@fpt.com.vn'), 'Chart email PII must be redacted');
+  assert.ok(!outWb.includes('an.nguyen@fpt.com.vn'), 'Workbook definedNames must not leak PII');
+});
+
+test('v8.6 redactPdfBuffer exports multi-page PDFs > 25 pages completely without truncating tail pages', async () => {
+  const { PDFDocument, StandardFonts } = await import('pdf-lib');
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+
+  for (let i = 1; i <= 28; i++) {
+    const page = doc.addPage([612, 792]);
+    if (i === 28) {
+      page.drawText('Final Signature Page 28: contact ceo.tail@acme-corp.io | phone 0912345678', {
+        x: 42,
+        y: 740,
+        size: 11,
+        font,
+      });
+    } else {
+      page.drawText(`Contract Clause Page ${i}: Standard non-sensitive agreement wording.`, {
+        x: 42,
+        y: 740,
+        size: 11,
+        font,
+      });
+    }
+  }
+
+  const rawPdfBytes = await doc.save();
+  const res = await redactPdfBuffer(rawPdfBytes);
+  assert.equal(res.totalPages, 28, 'totalPages must report all 28 pages');
+  assert.equal(res.pagesRedacted, 28, 'Export must process all 28 pages beyond the 25-page preview cap');
+  assert.ok(
+    res.analysis.activeVault.some((v) => v.original === 'ceo.tail@acme-corp.io'),
+    'Tail page 28 email must be detected and redacted'
+  );
+  assert.ok(
+    res.analysis.activeVault.some((v) => v.original === '0912345678'),
+    'Tail page 28 phone must be detected and redacted'
+  );
+  const outDoc = await PDFDocument.load(res.bytes);
+  assert.equal(outDoc.getPageCount(), 28, 'Exported safe PDF must retain all 28 pages');
 });

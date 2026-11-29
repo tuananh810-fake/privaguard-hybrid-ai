@@ -1,4 +1,4 @@
-# PrivaGuard AI (v8.5) — #BuildHybridAI 2026 Submission
+# PrivaGuard AI (v8.6) — #BuildHybridAI 2026 Submission
 
 > **Safe-Document-First Hybrid AI Studio — sanitize confidential files locally in milliseconds, export in your exact format, and run Cloud AI with 0 detected raw PII leaving your browser.**
 
@@ -17,7 +17,7 @@ Engineers, clinicians, lawyers, HR teams, and students want frontier cloud AI on
 |---|---|---|---|
 | **Cloud-only** | Raw PII & secrets must leave the browser first | High (frontier cloud models) | None |
 | **On-device-only** | Private (stays in browser) | Limited for deep multi-framework JSON audits | Full |
-| **PrivaGuard Hybrid (`v8.5`)** | **0 detected PII sent to cloud** (Tier 0/1/1.5 Context Guard + schema-aware tables + silent on-device Nano + alias linking) | **Frontier Cloud Gemini** streaming typed JSON Risk Cards over safe `[TOKEN_N]` tokens + local RAM re-hydration | **Full** — strict zero-network **`On-Device`** mode + PWA SW `privaguard-shell-v8.5.0` + `ONLY_ON_DEVICE` Gemini Nano |
+| **PrivaGuard Hybrid (`v8.6`)** | **0 detected PII sent to cloud** (Tier 0/1/1.5 Context Guard + schema-aware tables + silent on-device Nano + alias linking) | **Frontier Cloud Gemini** streaming typed JSON Risk Cards over safe `[TOKEN_N]` tokens + local RAM re-hydration | **Full** — true zero-network **`On-Device`** mode (lazy Firebase, 0 external requests) + PWA SW `privaguard-shell-v8.6.0` + `ONLY_ON_DEVICE` Gemini Nano |
 
 ---
 
@@ -33,29 +33,29 @@ PrivaGuard AI is a fast, zero-bloat **Safe-Document-First Redaction Studio** whe
    - **`Standard`** (AI work: hides PII/secrets while preserving analytical dates & financial totals), **`Strict share`** (public release: hides salaries, bid/deal amounts & all PII), and **`Dev logs`** (debug mode: hides keys, tokens, emails & public IPs).
    - Switch between **`[TOKEN_1]`** (AI continuity + click-to-peek) and **`██████`** (solid blackout across Text, PDF, DOCX, XLSX, CSV, and JSON), plus 1-line **`+ Hide`** custom word redaction and searchable local RAM Vault.
 3. **Schema-Aware & Format-Preserving Redaction (100% in Browser RAM):**
-   - **Native Excel (`.xlsx`, zero extra deps) & CSV:** Header-driven column classification (`Full Name`, `Ngày sinh`, `Lương`, `Ngày ký`) + in-place OpenXML redaction of `sharedStrings.xml`, numeric cells upgraded to `t="inlineStr"`, cached formula strings (`t="str"`), comments, **sheet tab names** (`xl/workbook.xml`), **PivotTable caches** (`xl/pivotCache/*`), and scrubbed `core.xml`/`app.xml`.
+   - **Native Excel (`.xlsx`, zero extra deps) & CSV:** Header-driven column classification (`Full Name`, `Ngày sinh`, `Lương`, `Ngày ký`) + in-place OpenXML redaction of `sharedStrings.xml`, numeric cells upgraded to `t="inlineStr"`, cached formula strings (`t="str"`), comments, **sheet tab names** & **`<definedNames>`** (`xl/workbook.xml`), **PivotTable caches** (`xl/pivotCache/*`), **inline chart labels** (`xl/charts/chart*.xml`), and scrubbed `core.xml`/`app.xml`.
    - **JSON:** Syntax-safe AST redaction covering strings, **object keys**, and **numeric PII** (`studentId`, `phone`, `cccd`).
-   - **PDF & DOCX:** Single-parse `DocumentSession` RAM cache, shared `blob:` page renders, proportional glyph-width redaction boxes, manual `"Cover area"` drawing, scanned-PDF & truncation (> 25 pages) warnings, 0 hidden text layer on redacted PDF pages, and in-place DOCX run-merging across `document`, `header*`, `footer*`, `footnotes`, `endnotes`, and `comments.xml`.
+   - **PDF & DOCX:** Single-parse `DocumentSession` RAM cache, shared `blob:` page renders, proportional glyph-width redaction boxes, manual `"Cover area"` drawing, full multi-page PDF export up to 120 pages (seamless beyond the fast 25-page preview), scanned-PDF warnings, 0 hidden text layer on redacted PDF pages, and in-place DOCX run-merging across `document`, `header*`, `footer*`, `footnotes`, `endnotes`, and `comments.xml`.
    - **Auto-OCR Image Redaction:** Client-side `tesseract.js` (`eng+vie`) powered by full Tier 1.5 Context Guard (masks names, DOBs, addresses, CCCDs, phones, and emails) with 1-click **`Download safe PNG`**.
 4. **2-Mode Hybrid Privacy Switch (`Hybrid | On-Device`) & Optional AI Risk Check:**
    - **`Hybrid`** runs local redaction + background Nano + streaming Cloud Gemini Risk Cards over safe tokens with click-to-peek RAM re-hydration, follow-up Q&A, and anonymized Firestore snapshots.
-   - **`On-Device`** blocks all background Firebase network requests (`Remote Config`, `App Check`, `Firestore`) and runs strictly offline via PWA + Chrome Gemini Nano.
+   - **`On-Device`** lazily defers ALL Firebase SDK initialization (`App`, `App Check`, `Remote Config`, `Firestore`, `AI`) so reloading in `On-Device` mode emits **0 external network requests** and runs strictly offline via PWA + Chrome Gemini Nano.
 
 ---
 
 ## How we built it
-- **Web App & PWA:** React 19, TypeScript 7, Vite 8, Tailwind CSS v4, Notion Light/Dark `--n-*` design tokens, modular hooks & service architecture (`src/services/pii/*`, `src/hooks/*`, `src/components/output/*`), hardened Firebase Hosting headers, and PWA Service Worker `privaguard-shell-v8.5.0`.
-- **Hybrid AI & Firebase:** Firebase 13 (`firebase/ai`, lazy-loaded via `hybridAI.ts`), **Firebase Remote Config**, **Firebase App Check (reCAPTCHA Enterprise)**, **Cloud Firestore** (owner-scoped `firestore.rules` with `hasOnlyAllowedFields`), and **Firebase Anonymous Auth**.
-- **Extreme Bundle Discipline:** Initial `index.js` is **`53.47 kB` gzip** (`<= 55 kB` budget) with `hybridAI`, `AiCheckView`, `ProtectionDrawer`, `xlsxRedactor`, `fileRedactor`, `richPdfRenderer`, `DocumentPreviewPane`, `pdfjs-dist`, `pdf-lib`, `mammoth`, `jszip`, `tesseract.js`, and `firestore` all strictly code-split and prefetched on user intent.
+- **Web App & PWA:** React 19, TypeScript 7, Vite 8, Tailwind CSS v4, Notion Light/Dark `--n-*` design tokens, modular hooks & service architecture (`src/services/pii/*`, `src/hooks/*`, `src/components/output/*`), hardened Firebase Hosting headers, and PWA Service Worker `privaguard-shell-v8.6.0`.
+- **Hybrid AI & Firebase:** Firebase 13 (`firebase/ai`, strictly lazy-loaded via `src/firebase.ts` & `hybridAI.ts`), **Firebase Remote Config**, **Firebase App Check (reCAPTCHA Enterprise)**, **Cloud Firestore** (owner-scoped `firestore.rules` with `hasOnlyAllowedFields`), and **Firebase Anonymous Auth**.
+- **Extreme Bundle Discipline:** Initial `index.js` is **`37.78 kB` gzip** (well under the `55 kB` budget) with `firebase`, `hybridAI`, `AiCheckView`, `ProtectionDrawer`, `xlsxRedactor`, `fileRedactor`, `richPdfRenderer`, `DocumentPreviewPane`, `pdfjs-dist`, `pdf-lib`, `mammoth`, `jszip`, `tesseract.js`, and `firestore` all strictly code-split and loaded only on user intent.
 
 ---
 
 ## Accomplishments that we're proud of
-- **52 / 52 Automated Unit Tests Passing (`npm test`, `1.96 s`):** Covers fail-closed multi-occurrence context windows, unaccented VI names, coreference/alias propagation, quasi-identifier warnings, Smart Profiles & blackout export, schema-aware CSV/XLSX/JSON (keys, numeric PII, formulas, sheet tab names, pivotCache), DOCX, PDF + manual boxes, Auto-OCR Tier 1.5, Head+Tail Nano sampling, prompt-injection defense, and MV3 Chrome Extension build.
+- **55 / 55 Automated Unit Tests Passing (`npm test`, `2.45 s`):** Covers fail-closed multi-occurrence context windows, unaccented VI names, coreference/alias propagation, quasi-identifier warnings, Smart Profiles & blackout export, schema-aware CSV/XLSX/JSON (keys, numeric PII, formulas, sheet tab names, `<definedNames>`, `pivotCache`, `xl/charts/*`), DOCX, full > 25-page PDF export + manual boxes, Auto-OCR Tier 1.5, Head+Tail Nano sampling, zero-network lazy Firebase purity, prompt-injection defense, and MV3 Chrome Extension build.
 - **100.0% Regex PII Accuracy (`npm run eval`):** **45 / 45 TP**, **0 FP**, **0 FN** across 52 EN+VI samples with **11 / 11 decoy traps rejected**.
-- **100.0% Context-Aware Accuracy (`npm run eval:context`):** **42 / 42 Context Accuracy · 41 / 41 Secret Recall · 48 / 48 Benign/Lab Preserved** at **`0.076 ms/doc`**.
-- **Ultra-Fast Local Vault (`npm run stress`):** **1,000 concurrent documents** (5,000 secrets) shielded & re-hydrated in **54 ms (`0.054 ms/doc`)**, **0 leaks, 0 mismatches**.
-- **Production Polish:** **`53.47 kB` gzip** initial JS, Lighthouse **100 / 100 / 100**, **CLS `0.00`**, and zero extra npm dependencies added for native `.xlsx` or rich PDF rendering.
+- **100.0% Context-Aware Accuracy (`npm run eval:context`):** **42 / 42 Context Accuracy · 41 / 41 Secret Recall · 48 / 48 Benign/Lab Preserved** at **`0.092 ms/doc`**.
+- **Ultra-Fast Local Vault (`npm run stress`):** **1,000 concurrent documents** (5,000 secrets) shielded & re-hydrated in **95 ms (`0.095 ms/doc`)**, **0 leaks, 0 mismatches**.
+- **Production Polish:** **`37.78 kB` gzip** initial JS, Lighthouse **100 / 100 / 100**, **CLS `0.00`**, and zero extra npm dependencies added for native `.xlsx` or rich PDF rendering.
 
 ---
 

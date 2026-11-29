@@ -211,19 +211,38 @@ export async function redactXlsxBuffer(
   const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(buffer);
 
-  // Also include workbook sheet tab names in analysis so PII embedded in tab names (e.g. "Luong_NguyenVanAn") is detected
+  // Also include workbook sheet tab names, definedNames, and inline chart labels in analysis
+  // so PII embedded outside main grid cells (tabs, charts, named ranges) is detected & redacted
   const wbFile = zip.file('xl/workbook.xml');
   const wbXmlOriginal = wbFile ? await wbFile.async('string') : null;
-  const sheetTabNames: string[] = [];
+  const extraWorkbookStrings: string[] = [];
   if (wbXmlOriginal) {
     const tabRgx = /<sheet\b[^>]*\bname="([^"]+)"/gi;
     let tm: RegExpExecArray | null;
     while ((tm = tabRgx.exec(wbXmlOriginal)) !== null) {
-      if (tm[1]) sheetTabNames.push(decodeXmlEntities(tm[1]));
+      if (tm[1]) extraWorkbookStrings.push(decodeXmlEntities(tm[1]));
+    }
+    const defNameRgx = /<definedName\b([^>]*)>([\s\S]*?)<\/definedName>/gi;
+    let dm: RegExpExecArray | null;
+    while ((dm = defNameRgx.exec(wbXmlOriginal)) !== null) {
+      const nameAttr = dm[1].match(/\bname="([^"]+)"/i);
+      if (nameAttr?.[1]) extraWorkbookStrings.push(decodeXmlEntities(nameAttr[1]));
+      if (dm[2]) extraWorkbookStrings.push(decodeXmlEntities(dm[2]));
+    }
+  }
+  const chartPaths = Object.keys(zip.files).filter((p) => /^xl\/charts\/chart\d+\.xml$/i.test(p));
+  const chartXmlCache = new Map<string, string>();
+  for (const chartPath of chartPaths) {
+    const cXml = await zip.file(chartPath)!.async('string');
+    chartXmlCache.set(chartPath, cXml);
+    const chartTextRgx = /<(?:a:t|c:v)(?:\s[^>]*)?>([\s\S]*?)<\/(?:a:t|c:v)>/g;
+    let cm: RegExpExecArray | null;
+    while ((cm = chartTextRgx.exec(cXml)) !== null) {
+      if (cm[1]) extraWorkbookStrings.push(decodeXmlEntities(cm[1]));
     }
   }
   const analysisInput =
-    sheetTabNames.length > 0 ? `${csvText}\n${sheetTabNames.join(' ')}` : csvText;
+    extraWorkbookStrings.length > 0 ? `${csvText}\n${extraWorkbookStrings.join('\n')}` : csvText;
   const analysis = analyzeWithContextGuard(analysisInput, mergedOptions);
   const maskStyle: MaskStyle = options.maskStyle ?? 'token';
   const rawReplacer = buildVaultReplacer(analysis.activeVault);
@@ -292,10 +311,10 @@ export async function redactXlsxBuffer(
       zip.file(commentPath, nextCXml);
     }
 
-    // 4. Redact PII embedded inside Excel sheet tab names (xl/workbook.xml) using Excel-legal characters
+    // 4. Redact PII embedded inside Excel sheet tab names & <definedNames> (xl/workbook.xml)
     if (wbXmlOriginal) {
       let tabIdx = 0;
-      const nextWbXml = wbXmlOriginal.replace(
+      let nextWbXml = wbXmlOriginal.replace(
         /(<sheet\b[^>]*\bname=")([^"]+)(")/gi,
         (full, pre: string, rawName: string, post: string) => {
           tabIdx += 1;
@@ -306,6 +325,27 @@ export async function redactXlsxBuffer(
           const excelSafe =
             redacted.replace(/[\[\]:\\/?*]/g, '').trim().slice(0, 31) || `Sheet_${tabIdx}`;
           return `${pre}${encodeXmlEntities(excelSafe)}${post}`;
+        }
+      );
+      nextWbXml = nextWbXml.replace(
+        /<definedName(\b[^>]*)>([\s\S]*?)<\/definedName>/gi,
+        (full, attrs: string, inner: string) => {
+          let nextAttrs = attrs;
+          const attrNameMatch = attrs.match(/(\bname=")([^"]+)(")/i);
+          if (attrNameMatch) {
+            const decodedAttr = decodeXmlEntities(attrNameMatch[2]);
+            const redactedAttr = replaceVault(decodedAttr);
+            if (redactedAttr !== decodedAttr) {
+              const safeName =
+                redactedAttr.replace(/[^A-Za-z0-9_.]/g, '_').replace(/^[^A-Za-z_]/, '_').slice(0, 64) ||
+                'SafeRange';
+              nextAttrs = attrs.replace(attrNameMatch[0], `${attrNameMatch[1]}${encodeXmlEntities(safeName)}${attrNameMatch[3]}`);
+            }
+          }
+          const decodedInner = decodeXmlEntities(inner);
+          const redactedInner = replaceVault(decodedInner);
+          if (nextAttrs === attrs && redactedInner === decodedInner) return full;
+          return `<definedName${nextAttrs}>${encodeXmlEntities(redactedInner)}</definedName>`;
         }
       );
       if (nextWbXml !== wbXmlOriginal) {
@@ -325,6 +365,22 @@ export async function redactXlsxBuffer(
       });
       if (nextPXml !== pXml) {
         zip.file(pivotPath, nextPXml);
+      }
+    }
+
+    // 6. Redact inline chart titles & string literals (xl/charts/chart*.xml) if present
+    for (const [chartPath, cXml] of chartXmlCache.entries()) {
+      const nextCXml = cXml.replace(
+        /(<(?:a:t|c:v)(?:\s[^>]*)?>)([\s\S]*?)(<\/(?:a:t|c:v)>)/g,
+        (full, openTag: string, inner: string, closeTag: string) => {
+          const plain = decodeXmlEntities(inner);
+          const redacted = replaceVault(plain);
+          if (redacted === plain) return full;
+          return `${openTag}${encodeXmlEntities(redacted)}${closeTag}`;
+        }
+      );
+      if (nextCXml !== cXml) {
+        zip.file(chartPath, nextCXml);
       }
     }
   }
