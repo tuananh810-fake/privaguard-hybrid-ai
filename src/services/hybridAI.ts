@@ -4,7 +4,6 @@ import {
   AnalysisTask,
   buildResponseCacheKey,
   buildTaskPrompt,
-  clearStalledCloudModel,
   CLOUD_TTFT_TIMEOUT_MS,
   extractRiskBanner,
   FAST_CLOUD_MODEL,
@@ -16,7 +15,6 @@ import {
   PartialStructuredAudit,
   resolveEffectiveCloudModel,
   sanitizeNanoResult,
-  selectPreferredCloudModel,
   shouldApplyCloudTtftTimeout,
   shouldCacheHybridResponse,
   shouldEmitStreamChunk,
@@ -40,13 +38,10 @@ export {
   FAST_CLOUD_MODEL,
   parsePartialStructuredAudit,
   parseStructuredAudit,
-  selectPreferredCloudModel,
   structuredAuditToMarkdown,
 };
 
 export type ModeKey = 'PREFER_ON_DEVICE' | 'ONLY_ON_DEVICE' | 'PREFER_IN_CLOUD' | 'ONLY_IN_CLOUD';
-
-export type CloudModelPreference = 'auto' | 'gemini-3.6-flash' | 'gemini-3.5-flash-lite';
 
 export type NanoAvailability = 'available' | 'downloadable' | 'downloading' | 'unavailable';
 
@@ -137,14 +132,10 @@ function makeCacheKey(
   return buildResponseCacheKey(prompt, modeKey, effectiveCloudModel, style, useStructured, imgSig);
 }
 
-export function clearCloudModelCooldown(model?: string): void {
-  clearStalledCloudModel(stalledCloudModels, model);
-}
-
 function getSystemInstruction(style = 'concise_executive'): string {
   const base =
     'You are PrivaGuard AI, a privacy-first security & document intelligence analyst. ' +
-    'ALWAYS preserve bracketed privacy tokens (such as [SECRET_1], [EMAIL_1], [PERSON_1], [ORG_1], [ADDRESS_1], [CARD_1], [ID_1], [PHONE_1], [IP_1]) verbatim. ' +
+    'ALWAYS preserve bracketed privacy tokens (such as [SECRET_1], [EMAIL_1], [PERSON_1], [ORG_1], [ADDRESS_1], [CARD_1], [ID_1], [DOB_1], [PHONE_1], [IP_1]) verbatim. ' +
     'Never attempt to guess, decode, or alter placeholders.';
 
   if (style === 'detailed_auditor') {

@@ -1,13 +1,4 @@
-import React, {
-  lazy,
-  Suspense,
-  useCallback,
-  useDeferredValue,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Cloud,
   Cpu,
@@ -20,43 +11,17 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { loadRemoteSettings, prewarmAppCheck, RemoteSettings } from './firebase';
-import { SAMPLE_DOCUMENTS } from './data/samples';
+import { loadRemoteSettings, RemoteSettings } from './firebase';
 import {
-  buildVaultLookup,
-  CategoryFilter,
-  computeRawPiiBytes,
-  DEFAULT_CATEGORY_FILTER,
-  findLeakedOriginals,
-  PiiCategory,
-  redactLocally,
-  rehydrateLocally,
-  TaggedSensitiveTerm,
-  VaultEntry,
-  verifyZeroLeak,
-} from './services/piiVault';
-import { analyzeWithContextGuard, contextAnalysisToRedaction } from './services/sensitivityEngine';
-import {
-  AnalysisTask,
-  AttachedImage,
-  buildTaskPrompt,
   checkChromeNanoAvailability,
   FAST_CLOUD_MODEL,
-  FollowUpMessage,
-  generateFollowUpStream,
-  generateHybridStream,
-  HybridResponse,
   ModeKey,
   NanoAvailability,
-  PartialStructuredAudit,
 } from './services/hybridAI';
-import type { ManualPdfBox, SafeDocumentExportFormat } from './services/fileRedactor';
-import type { DocumentSession } from './services/documentSession';
-import type { NanoDiscoveredEntity, NanoDiscoveryResult } from './services/nanoEntityDiscovery';
-import { classifyDroppedFile } from './services/documentParser';
-import type { SavedAnalysis } from './services/historyStore';
 import { DocumentInputPanel, SourceTabKey } from './components/DocumentInputPanel';
-import { AnalysisOutputPanel, OutputTabKey, RunMetrics } from './components/AnalysisOutputPanel';
+import { AnalysisOutputPanel, OutputTabKey } from './components/AnalysisOutputPanel';
+import { useDocumentWorkflow } from './hooks/useDocumentWorkflow';
+import { useHybridAnalysis } from './hooks/useHybridAnalysis';
 
 const ProtectionDrawer = lazy(() =>
   import('./components/ProtectionDrawer').then((m) => ({ default: m.ProtectionDrawer }))
@@ -77,23 +42,6 @@ export default function App() {
     return localStorage.getItem('privaguard_theme') === 'dark' ? 'dark' : 'light';
   });
 
-  // Core document & file session state
-  const [rawText, setRawText] = useState(SAMPLE_DOCUMENTS[0].content);
-  const deferredRawText = useDeferredValue(rawText);
-  const [originalFile, setOriginalFile] = useState<File | null>(null);
-  const [documentSession, setDocumentSession] = useState<DocumentSession | null>(null);
-  const [fileMeta, setFileMeta] = useState<string | null>(null);
-  const [extractingFile, setExtractingFile] = useState(false);
-
-  // Protection & local visual redaction state
-  const [categories, setCategories] = useState<CategoryFilter>(DEFAULT_CATEGORY_FILTER);
-  const [smartContextGuard, setSmartContextGuard] = useState(true);
-  const [ignoredValues, setIgnoredValues] = useState<string[]>([]);
-  const [manualPdfBoxes, setManualPdfBoxes] = useState<ManualPdfBox[]>([]);
-  const [attachedImage, setAttachedImage] = useState<AttachedImage | null>(null);
-  const [imageMaskCount, setImageMaskCount] = useState(0);
-  const [showImageRedactor, setShowImageRedactor] = useState(false);
-
   // 2-Mode architecture: always picks the fastest optimal path automatically
   const [appMode, setAppMode] = useState<AppMode>('hybrid');
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
@@ -108,34 +56,9 @@ export default function App() {
   // Workspace view & drawers
   const [sourceTab, setSourceTab] = useState<SourceTabKey>('preview');
   const [outputTab, setOutputTab] = useState<OutputTabKey>('safe_doc');
-  const [task, setTask] = useState<AnalysisTask>('risk_audit');
   const [showRulesDrawer, setShowRulesDrawer] = useState(false);
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
   const [swUpdateReady, setSwUpdateReady] = useState(false);
-
-  // Export & AI risk check state
-  const [exportingSafeFile, setExportingSafeFile] = useState(false);
-  const [exportNotice, setExportNotice] = useState<string | null>(null);
-  const [aiDiscoveredEntities, setAiDiscoveredEntities] = useState<NanoDiscoveredEntity[]>([]);
-  const [extraFollowUpVault, setExtraFollowUpVault] = useState<VaultEntry[]>([]);
-  const [streamingText, setStreamingText] = useState('');
-  const [streamingAudit, setStreamingAudit] = useState<PartialStructuredAudit | null>(null);
-  const [result, setResult] = useState<HybridResponse | null>(null);
-  const [runMetrics, setRunMetrics] = useState<RunMetrics | null>(null);
-  const [isHistoricalView, setIsHistoricalView] = useState(false);
-  const [rehydrate, setRehydrate] = useState(false);
-  const [running, setRunning] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-
-  // Follow-up & saved history
-  const [followUps, setFollowUps] = useState<FollowUpMessage[]>([]);
-  const [followUpStreaming, setFollowUpStreaming] = useState('');
-  const [followUpRunning, setFollowUpRunning] = useState(false);
-  const [history, setHistory] = useState<SavedAnalysis[]>([]);
-  const [savingHistory, setSavingHistory] = useState(false);
-  const [savedNotice, setSavedNotice] = useState<string | null>(null);
-  const [firestoreError, setFirestoreError] = useState<string | null>(null);
 
   // Localhost App Check helper (never exposed on production)
   const [showDebugModal, setShowDebugModal] = useState(false);
@@ -143,26 +66,15 @@ export default function App() {
     typeof localStorage !== 'undefined' ? localStorage.getItem('privaguard_appcheck_debug') || '' : ''
   );
 
-  // Refs for cancellation, speculative Nano, RAF batching, and session disposal
-  const abortRef = useRef<AbortController | null>(null);
-  const nanoScanAbortRef = useRef<AbortController | null>(null);
-  const nanoScannedTextRef = useRef<string | null>(null);
-  const nanoEntitiesRef = useRef<NanoDiscoveredEntity[]>([]);
-  const nanoSpeculativePromiseRef = useRef<{
-    text: string;
-    promise: Promise<NanoDiscoveryResult | null>;
-  } | null>(null);
-  const nanoSpeculativeSkipTextRef = useRef<string | null>(null);
-  const runningRef = useRef(false);
-  runningRef.current = running;
-  const rafRef = useRef<number | null>(null);
-  const auditRafRef = useRef<number | null>(null);
-  const documentSessionRef = useRef<DocumentSession | null>(null);
+  // Refs shared cleanly across hooks & dual-pane scroll sync
   const outputContainerRef = useRef<HTMLDivElement>(null);
   const leftPreviewScrollRef = useRef<HTMLDivElement>(null);
   const rightPreviewScrollRef = useRef<HTMLDivElement>(null);
   const syncingScrollRef = useRef<'left' | 'right' | null>(null);
-  const historyModuleRef = useRef<typeof import('./services/historyStore') | null>(null);
+  const runningBridgeRef = useRef(false);
+  const isHistoricalBridgeRef = useRef(false);
+  const resetAnalysisRef = useRef<() => void>(() => {});
+  const setErrorRef = useRef<(msg: string | null) => void>(() => {});
 
   const handleLeftPreviewScroll = useCallback((scrollTop: number) => {
     if (syncingScrollRef.current === 'right') return;
@@ -192,14 +104,6 @@ export default function App() {
     typeof window !== 'undefined' &&
     (location.hostname === 'localhost' || location.hostname === '127.0.0.1');
 
-  const replaceDocumentSession = useCallback((next: DocumentSession | null) => {
-    if (documentSessionRef.current && documentSessionRef.current !== next) {
-      documentSessionRef.current.dispose();
-    }
-    documentSessionRef.current = next;
-    setDocumentSession(next);
-  }, []);
-
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     const themeMeta = document.querySelector('meta[name="theme-color"]');
@@ -213,13 +117,6 @@ export default function App() {
     }
   }, [theme]);
 
-  const loadHistoryStore = useCallback(async () => {
-    if (!historyModuleRef.current) {
-      historyModuleRef.current = await import('./services/historyStore');
-    }
-    return historyModuleRef.current;
-  }, []);
-
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
@@ -232,580 +129,69 @@ export default function App() {
       .then((status) => setNanoStatus(status))
       .catch(() => setNanoStatus('unavailable'));
 
-    // Silently load Remote Config style defaults (never overrides user's fast 2-mode switch)
     loadRemoteSettings()
       .then((cfg) => setRemoteSettings(cfg))
       .catch(() => {});
 
-    let unsubFirestore: (() => void) | null = null;
-    let cancelled = false;
-
-    const initIdleServices = () => {
-      prewarmAppCheck();
-      loadHistoryStore()
-        .then((mod) => {
-          if (cancelled) return;
-          unsubFirestore = mod.subscribeRecentAnalyses(
-            (items) => {
-              setHistory(items);
-              setFirestoreError(null);
-            },
-            (err) => setFirestoreError(err.message)
-          );
-        })
-        .catch(() => {});
-    };
-
-    const idleWin = window as unknown as {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    let idleId: number | null = null;
-    let timerId: number | null = null;
-    if (typeof idleWin.requestIdleCallback === 'function') {
-      idleId = idleWin.requestIdleCallback(initIdleServices, { timeout: 1200 });
-    } else {
-      timerId = window.setTimeout(initIdleServices, 300);
-    }
-
     return () => {
-      cancelled = true;
-      abortRef.current?.abort();
-      nanoScanAbortRef.current?.abort();
-      documentSessionRef.current?.dispose();
-      documentSessionRef.current = null;
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-      if (auditRafRef.current !== null) cancelAnimationFrame(auditRafRef.current);
-      if (idleId !== null && typeof idleWin.cancelIdleCallback === 'function') {
-        idleWin.cancelIdleCallback(idleId);
-      }
-      if (timerId !== null) window.clearTimeout(timerId);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('privaguard:sw-updated', onSwUpdated);
-      unsubFirestore?.();
     };
-  }, [loadHistoryStore]);
-
-  // Silent background Gemini Nano semantic discovery (zero manual button clutter)
-  useEffect(() => {
-    if (
-      nanoStatus !== 'available' ||
-      extractingFile ||
-      rawText.trim().length < 20 ||
-      nanoScannedTextRef.current === rawText ||
-      nanoSpeculativeSkipTextRef.current === rawText
-    ) {
-      return;
-    }
-
-    let cancelled = false;
-    let controller: AbortController | null = null;
-    const targetText = rawText;
-    const timer = window.setTimeout(() => {
-      if (cancelled || runningRef.current || nanoScannedTextRef.current === targetText) {
-        return;
-      }
-
-      controller = new AbortController();
-      nanoScanAbortRef.current = controller;
-      const activeController = controller;
-
-      let scanPromise: Promise<NanoDiscoveryResult | null> | null = null;
-      scanPromise = (async () => {
-        try {
-          const regexOnly = redactLocally(targetText, [], categories);
-          const { discoverSemanticEntitiesWithNano, NANO_AUTO_SCAN_TIMEOUT_MS } = await import(
-            './services/nanoEntityDiscovery'
-          );
-          const localScan = await discoverSemanticEntitiesWithNano(targetText, {
-            alreadyMaskedByRegex: regexOnly.vault.map((v) => v.original),
-            timeoutMs: NANO_AUTO_SCAN_TIMEOUT_MS,
-            signal: activeController.signal,
-          });
-          if (activeController.signal.aborted || cancelled) return null;
-
-          const scanDone = !localScan.timedOut && localScan.usedNano;
-          nanoEntitiesRef.current = localScan.entities;
-          nanoScannedTextRef.current = scanDone ? targetText : null;
-          if (!scanDone) {
-            nanoSpeculativeSkipTextRef.current = targetText;
-          }
-          setAiDiscoveredEntities(localScan.entities);
-          return localScan;
-        } catch {
-          return null;
-        } finally {
-          if (nanoScanAbortRef.current === activeController) {
-            nanoScanAbortRef.current = null;
-          }
-          if (nanoSpeculativePromiseRef.current?.promise === scanPromise) {
-            nanoSpeculativePromiseRef.current = null;
-          }
-        }
-      })();
-
-      nanoSpeculativePromiseRef.current = { text: targetText, promise: scanPromise };
-    }, 450);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      controller?.abort();
-      if (nanoSpeculativePromiseRef.current?.text === targetText) {
-        nanoSpeculativePromiseRef.current = null;
-      }
-    };
-  }, [nanoStatus, rawText, categories, extractingFile]);
-
-  const nanoTaggedTerms = useMemo<TaggedSensitiveTerm[]>(
-    () =>
-      aiDiscoveredEntities.map((e) => ({
-        text: e.text,
-        source: 'nano',
-        category: e.type,
-      })),
-    [aiDiscoveredEntities]
-  );
-
-  const extraTerms = useMemo(() => nanoTaggedTerms.map((t) => t.text), [nanoTaggedTerms]);
-
-  const contextAnalysis = useMemo(
-    () =>
-      analyzeWithContextGuard(deferredRawText, {
-        extraSensitiveTerms: nanoTaggedTerms,
-        enabledCategories: categories,
-        smartContextGuard,
-        ignoredValues,
-      }),
-    [deferredRawText, nanoTaggedTerms, categories, smartContextGuard, ignoredValues]
-  );
-
-  const redaction = useMemo(() => contextAnalysisToRedaction(contextAnalysis), [contextAnalysis]);
-
-  const combinedVault = useMemo(() => {
-    if (extraFollowUpVault.length === 0) return redaction.vault;
-    const seen = new Set(redaction.vault.map((v) => v.token));
-    const extras = extraFollowUpVault.filter((v) => !seen.has(v.token));
-    return [...redaction.vault, ...extras];
-  }, [redaction.vault, extraFollowUpVault]);
-
-  const vaultLookup = useMemo(() => buildVaultLookup(combinedVault), [combinedVault]);
-
-  const leakCheck = useMemo(
-    () => verifyZeroLeak(redaction.redactedText, redaction.vault),
-    [redaction]
-  );
-
-  const outgoingPrompt = useMemo(
-    () => buildTaskPrompt(redaction.redactedText, task, Boolean(attachedImage)),
-    [redaction.redactedText, task, attachedImage]
-  );
-
-  const displayedMarkdown = useMemo(() => {
-    const src = result ? result.text : streamingText;
-    if (!src) return '';
-    return rehydrate && !isHistoricalView ? rehydrateLocally(src, combinedVault) : src;
-  }, [result, streamingText, rehydrate, isHistoricalView, combinedVault]);
-
-  const cancelPendingStreamFrame = useCallback(() => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    if (auditRafRef.current !== null) {
-      cancelAnimationFrame(auditRafRef.current);
-      auditRafRef.current = null;
-    }
   }, []);
 
-  const scheduleStreamUpdate = useCallback(
-    (setter: React.Dispatch<React.SetStateAction<string>>, text: string) => {
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-      rafRef.current = requestAnimationFrame(() => {
-        setter(text);
-        rafRef.current = null;
-      });
-    },
-    []
-  );
-
-  const scheduleAuditUpdate = useCallback((partial: PartialStructuredAudit | null) => {
-    if (auditRafRef.current !== null) cancelAnimationFrame(auditRafRef.current);
-    auditRafRef.current = requestAnimationFrame(() => {
-      setStreamingAudit(partial);
-      auditRafRef.current = null;
-    });
+  const handleBeforeDocumentReset = useCallback(() => {
+    resetAnalysisRef.current();
   }, []);
 
-  const handleStop = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    cancelPendingStreamFrame();
-    setRunning(false);
-    setFollowUpRunning(false);
-    setStreamingAudit(null);
-  }, [cancelPendingStreamFrame]);
-
-  const handleWhitelistValue = useCallback((value: string) => {
-    const clean = value.trim();
-    if (!clean) return;
-    setIgnoredValues((prev) =>
-      prev.some((v) => v.toLowerCase() === clean.toLowerCase()) ? prev : [...prev, clean]
-    );
+  const handleDocumentLoaded = useCallback((opts?: { switchToPreview?: boolean }) => {
+    if (opts?.switchToPreview) setSourceTab('preview');
+    setOutputTab('safe_doc');
   }, []);
 
-  const handleRestoreWhitelisted = useCallback((value: string) => {
-    const target = value.trim().toLowerCase();
-    setIgnoredValues((prev) => prev.filter((v) => v.toLowerCase() !== target));
+  const handleDocumentError = useCallback((msg: string | null) => {
+    setErrorRef.current(msg);
   }, []);
 
-  const handleAddManualBox = useCallback((box: ManualPdfBox) => {
-    setManualPdfBoxes((prev) => [...prev, box]);
-  }, []);
-
-  const handleRemoveManualBox = useCallback((id: string) => {
-    setManualPdfBoxes((prev) => prev.filter((b) => b.id !== id));
-  }, []);
-
-  const handleToggleCategory = useCallback((key: PiiCategory) => {
-    nanoScanAbortRef.current?.abort();
-    nanoScannedTextRef.current = null;
-    nanoSpeculativeSkipTextRef.current = null;
-    setCategories((prev) => ({ ...prev, [key]: !prev[key] }));
-  }, []);
-
-  const handleToggleSmartContextGuard = useCallback(() => {
-    setSmartContextGuard((prev) => !prev);
-  }, []);
-
-  const handleRawTextChange = useCallback((val: string) => {
-    nanoScanAbortRef.current?.abort();
-    nanoScannedTextRef.current = null;
-    if (nanoEntitiesRef.current.length > 0) {
-      const remaining = nanoEntitiesRef.current.filter((e) => val.includes(e.text));
-      if (remaining.length !== nanoEntitiesRef.current.length) {
-        nanoEntitiesRef.current = remaining;
-        setAiDiscoveredEntities(remaining);
-      }
-    }
-    setRawText(val);
-    setExportNotice(null);
-  }, []);
-
-  const handleSelectSample = useCallback(
-    (content: string) => {
-      abortRef.current?.abort();
-      nanoScanAbortRef.current?.abort();
-      cancelPendingStreamFrame();
-      nanoScannedTextRef.current = null;
-      nanoEntitiesRef.current = [];
-      replaceDocumentSession(null);
-      setRunning(false);
-      setIsHistoricalView(false);
-      setRawText(content);
-      setFileMeta(null);
-      setOriginalFile(null);
-      setIgnoredValues([]);
-      setManualPdfBoxes([]);
-      setAiDiscoveredEntities([]);
-      setRunMetrics(null);
-      setResult(null);
-      setStreamingText('');
-      setStreamingAudit(null);
-      setFollowUps([]);
-      setExtraFollowUpVault([]);
-      setFollowUpStreaming('');
-      setErrorMsg(null);
-      setSavedNotice(null);
-      setExportNotice(null);
-      setOutputTab('safe_doc');
-    },
-    [cancelPendingStreamFrame, replaceDocumentSession]
-  );
-
-  const processDocumentFile = useCallback(
-    async (file: File) => {
-      abortRef.current?.abort();
-      nanoScanAbortRef.current?.abort();
-      cancelPendingStreamFrame();
-      nanoScannedTextRef.current = null;
-      nanoEntitiesRef.current = [];
-      setRunning(false);
-      setIsHistoricalView(false);
-      setExtractingFile(true);
-      setErrorMsg(null);
-      try {
-        const { openDocumentSession } = await import('./services/documentSession');
-        const session = await openDocumentSession(file);
-        replaceDocumentSession(session);
-        setRawText(session.text);
-        setFileMeta(session.meta);
-        setOriginalFile(file);
-        setIgnoredValues([]);
-        setManualPdfBoxes([]);
-        setAiDiscoveredEntities([]);
-        setRunMetrics(null);
-        setResult(null);
-        setStreamingText('');
-        setStreamingAudit(null);
-        setFollowUps([]);
-        setExtraFollowUpVault([]);
-        setFollowUpStreaming('');
-        setSavedNotice(null);
-        setExportNotice(null);
-        setSourceTab('preview');
-        setOutputTab('safe_doc');
-        // Silently warm export engine while user inspects preview so 1st export finishes in ~230ms
-        const idleWin = window as unknown as {
-          requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-        };
-        const warmExport = () => {
-          void import('./services/fileRedactor').catch(() => {});
-          void import('pdf-lib').catch(() => {});
-        };
-        if (typeof idleWin.requestIdleCallback === 'function') {
-          idleWin.requestIdleCallback(warmExport, { timeout: 1500 });
-        } else {
-          window.setTimeout(warmExport, 400);
-        }
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : String(err));
-      } finally {
-        setExtractingFile(false);
-      }
-    },
-    [cancelPendingStreamFrame, replaceDocumentSession]
-  );
-
-  const processImageFile = useCallback((file: File) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
-      const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
-      setAttachedImage({
-        name: file.name,
-        mimeType: file.type || 'image/png',
-        base64Data,
-        previewUrl: dataUrl,
-      });
-      setImageMaskCount(0);
-      setShowImageRedactor(true);
-    };
-    reader.readAsDataURL(file);
-  }, []);
-
-  const handleTextFileUpload = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (file) processDocumentFile(file);
-      e.target.value = '';
-    },
-    [processDocumentFile]
-  );
-
-  const handleImageUpload = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (file) processImageFile(file);
-      e.target.value = '';
-    },
-    [processImageFile]
-  );
-
-  const handleFileDrop = useCallback(
-    (file: File) => {
-      if (classifyDroppedFile(file) === 'image') {
-        processImageFile(file);
-      } else {
-        processDocumentFile(file);
-      }
-    },
-    [processDocumentFile, processImageFile]
-  );
-
-  const handleClearFileMeta = useCallback(() => {
-    setFileMeta(null);
-    setOriginalFile(null);
-    replaceDocumentSession(null);
-    setIgnoredValues([]);
-    setManualPdfBoxes([]);
-  }, [replaceDocumentSession]);
-
-  const handleRunPipeline = useCallback(async () => {
-    if (!rawText.trim()) return;
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    setOutputTab('ai_check');
-    setRunning(true);
-    setIsHistoricalView(false);
-    setErrorMsg(null);
-    setSavedNotice(null);
-    setRunMetrics(null);
-    setResult(null);
-    setStreamingText('');
-    setStreamingAudit(null);
-    setFollowUps([]);
-    setExtraFollowUpVault([]);
-    setFollowUpStreaming('');
-
-    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-      outputContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-
-    try {
-      let discovered: NanoDiscoveredEntity[] = [];
-      if (nanoStatus === 'available') {
-        if (
-          nanoScannedTextRef.current === rawText ||
-          nanoSpeculativeSkipTextRef.current === rawText
-        ) {
-          discovered = nanoEntitiesRef.current;
-        } else if (nanoSpeculativePromiseRef.current?.text === rawText) {
-          const inFlight = nanoSpeculativePromiseRef.current.promise;
-          const onUserAbort = () => nanoScanAbortRef.current?.abort();
-          controller.signal.addEventListener('abort', onUserAbort, { once: true });
-          try {
-            const specScan = await inFlight;
-            if (controller.signal.aborted) return;
-            discovered = specScan ? specScan.entities : nanoEntitiesRef.current;
-          } finally {
-            controller.signal.removeEventListener('abort', onUserAbort);
-          }
-        } else {
-          nanoScanAbortRef.current?.abort();
-          const regexOnly = redactLocally(rawText, [], categories);
-          const { discoverSemanticEntitiesWithNano, NANO_AUTO_SCAN_TIMEOUT_MS } = await import(
-            './services/nanoEntityDiscovery'
-          );
-          const localScan = await discoverSemanticEntitiesWithNano(rawText, {
-            alreadyMaskedByRegex: regexOnly.vault.map((v) => v.original),
-            timeoutMs: NANO_AUTO_SCAN_TIMEOUT_MS,
-            signal: controller.signal,
-          });
-          if (controller.signal.aborted) return;
-          discovered = localScan.entities;
-          nanoEntitiesRef.current = discovered;
-          const scanDone = !localScan.timedOut && localScan.usedNano;
-          nanoScannedTextRef.current = scanDone ? rawText : null;
-          setAiDiscoveredEntities(discovered);
-        }
-      }
-
-      const canReuseMemoized =
-        rawText === deferredRawText &&
-        discovered.length === aiDiscoveredEntities.length &&
-        discovered.every((d, idx) => d.text === aiDiscoveredEntities[idx]?.text);
-
-      let finalRedaction = redaction;
-      if (!canReuseMemoized) {
-        const nanoTerms: TaggedSensitiveTerm[] = discovered.map((e) => ({
-          text: e.text,
-          source: 'nano',
-          category: e.type,
-        }));
-        const finalContext = analyzeWithContextGuard(rawText, {
-          extraSensitiveTerms: nanoTerms,
-          enabledCategories: categories,
-          smartContextGuard,
-          ignoredValues,
-        });
-        finalRedaction = contextAnalysisToRedaction(finalContext);
-      }
-
-      const prompt = buildTaskPrompt(finalRedaction.redactedText, task, Boolean(attachedImage));
-      const useStructuredAudit = task === 'risk_audit' && !isOnDeviceMode;
-
-      // Always route Hybrid mode straight to the fastest reliable model (zero 500 stalls)
-      const aiRes = await generateHybridStream(
-        prompt,
-        effectiveInferenceMode,
-        FAST_CLOUD_MODEL,
-        attachedImage,
-        (partial) => {
-          if (!controller.signal.aborted) scheduleStreamUpdate(setStreamingText, partial);
-        },
-        controller.signal,
-        remoteSettings.systemPromptStyle,
-        useStructuredAudit,
-        nanoStatus === 'available',
-        useStructuredAudit
-          ? (partialAudit) => {
-            if (!controller.signal.aborted) scheduleAuditUpdate(partialAudit);
-          }
-          : undefined
-      );
-
-      if (!controller.signal.aborted) {
-        const promptBytes =
-          typeof TextEncoder !== 'undefined'
-            ? new TextEncoder().encode(prompt).length
-            : prompt.length;
-        const imgBytes = attachedImage ? Math.round((attachedImage.base64Data.length * 3) / 4) : 0;
-        const isLocalOnlyRun =
-          aiRes.inferenceSource === 'ON_DEVICE' ||
-          Boolean(aiRes.nanoUnavailable || aiRes.wasMockEcho) ||
-          isOnDeviceMode;
-        const bytesSentToCloud = isLocalOnlyRun ? 0 : promptBytes + imgBytes;
-        const rawPiiBytesSent = isLocalOnlyRun
-          ? 0
-          : computeRawPiiBytes(
-              findLeakedOriginals(finalRedaction.redactedText, finalRedaction.vault)
-            );
-
-        cancelPendingStreamFrame();
-        setStreamingAudit(null);
-        setResult(aiRes);
-        setRunMetrics({
-          sourceCounts: finalRedaction.sourceCounts,
-          bytesSentToCloud,
-          rawPiiBytesSent,
-          shieldTimeMs: finalRedaction.shieldTimeMs,
-          sentPayloadText: finalRedaction.redactedText,
-          sentVaultCount: finalRedaction.vault.length,
-          sentBytesShielded: finalRedaction.bytesShielded,
-          sentLeakCount: finalRedaction.leaksFound,
-        });
-        setStreamingText(aiRes.text);
-      }
-    } catch (err) {
-      cancelPendingStreamFrame();
-      setStreamingAudit(null);
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-        setRunning(false);
-      }
-    }
-  }, [
-    rawText,
-    deferredRawText,
-    aiDiscoveredEntities,
-    redaction,
+  const doc = useDocumentWorkflow({
     nanoStatus,
-    categories,
-    smartContextGuard,
-    ignoredValues,
-    task,
-    attachedImage,
+    isHistoricalViewRef: isHistoricalBridgeRef,
+    runningRef: runningBridgeRef,
+    onBeforeDocumentReset: handleBeforeDocumentReset,
+    onDocumentLoaded: handleDocumentLoaded,
+    onError: handleDocumentError,
+  });
+
+  const ai = useHybridAnalysis({
+    rawText: doc.rawText,
+    deferredRawText: doc.deferredRawText,
+    redaction: doc.redaction,
+    aiDiscoveredEntities: doc.aiDiscoveredEntities,
+    nanoTaggedTerms: doc.nanoTaggedTerms,
+    categories: doc.categories,
+    smartContextGuard: doc.smartContextGuard,
+    ignoredValues: doc.ignoredValues,
+    attachedImage: doc.attachedImage,
+    nanoStatus,
     isOnDeviceMode,
     effectiveInferenceMode,
-    remoteSettings.systemPromptStyle,
-    cancelPendingStreamFrame,
-    scheduleStreamUpdate,
-    scheduleAuditUpdate,
-  ]);
+    remoteSettings,
+    resolveNanoEntities: doc.resolveNanoEntities,
+    onOutputTabChange: setOutputTab,
+    outputContainerRef,
+  });
+
+  runningBridgeRef.current = ai.running;
+  isHistoricalBridgeRef.current = ai.isHistoricalView;
+  resetAnalysisRef.current = ai.resetAnalysis;
+  setErrorRef.current = ai.setErrorMsg;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
-        if (!running && rawText.trim()) {
-          void handleRunPipeline();
+        if (!ai.running && doc.rawText.trim()) {
+          void ai.handleRunPipeline();
         }
       } else if (e.key === 'Escape' && showDebugModal) {
         setShowDebugModal(false);
@@ -813,245 +199,9 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [running, rawText, handleRunPipeline, showDebugModal]);
+  }, [ai.running, doc.rawText, ai.handleRunPipeline, showDebugModal]);
 
-  const handleSendFollowUp = useCallback(
-    async (rawQuestion: string) => {
-      if (!result || isHistoricalView || result.nanoUnavailable || result.wasMockEcho || !rawQuestion.trim()) {
-        return;
-      }
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-
-      setFollowUpStreaming('');
-      setFollowUpRunning(true);
-      setErrorMsg(null);
-
-      try {
-        let mergedTerms: TaggedSensitiveTerm[] = nanoTaggedTerms;
-        if (nanoStatus === 'available' && rawQuestion.trim()) {
-          try {
-            const regexOnly = redactLocally(rawQuestion, nanoTaggedTerms, categories, combinedVault);
-            const {
-              discoverSemanticEntitiesWithNano,
-              hasLikelySemanticEntities,
-              NANO_FOLLOWUP_SCAN_TIMEOUT_MS,
-            } = await import('./services/nanoEntityDiscovery');
-            if (hasLikelySemanticEntities(regexOnly.redactedText)) {
-              const localScan = await discoverSemanticEntitiesWithNano(rawQuestion, {
-                alreadyMaskedByRegex: regexOnly.vault.map((v) => v.original),
-                timeoutMs: NANO_FOLLOWUP_SCAN_TIMEOUT_MS,
-                signal: controller.signal,
-              });
-              if (controller.signal.aborted) return;
-              if (localScan.entities.length > 0) {
-                mergedTerms = [
-                  ...localScan.entities.map((e) => ({
-                    text: e.text,
-                    source: 'nano' as const,
-                    category: e.type,
-                  })),
-                  ...nanoTaggedTerms,
-                ];
-              }
-            }
-          } catch {
-            // Non-blocking fallback
-          }
-        }
-
-        if (controller.signal.aborted) return;
-
-        const followUpRedaction = redactLocally(rawQuestion, mergedTerms, categories, combinedVault);
-        if (followUpRedaction.vault.length > combinedVault.length) {
-          setExtraFollowUpVault(followUpRedaction.vault);
-        }
-        const redactedQ = followUpRedaction.redactedText;
-
-        setFollowUps((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: redactedQ }]);
-
-        const aiRes = await generateFollowUpStream(
-          runMetrics?.sentPayloadText ?? redaction.redactedText,
-          result.text,
-          followUps,
-          redactedQ,
-          effectiveInferenceMode,
-          FAST_CLOUD_MODEL,
-          remoteSettings.systemPromptStyle,
-          (partial) => {
-            if (!controller.signal.aborted) scheduleStreamUpdate(setFollowUpStreaming, partial);
-          },
-          controller.signal,
-          nanoStatus === 'available'
-        );
-
-        if (!controller.signal.aborted) {
-          cancelPendingStreamFrame();
-          if (aiRes.nanoUnavailable || aiRes.wasMockEcho) {
-            setFollowUpStreaming('');
-            setErrorMsg(
-              'On-device Gemini Nano is not downloaded in this browser. Switch to Hybrid to ask follow-up questions.'
-            );
-            return;
-          }
-          setFollowUps((prev) => [
-            ...prev,
-            {
-              id: `a-${Date.now()}`,
-              role: 'assistant',
-              text: aiRes.text,
-              inferenceSource: aiRes.inferenceSource,
-              latencyMs: aiRes.latencyMs,
-            },
-          ]);
-          setFollowUpStreaming('');
-        }
-      } catch (err) {
-        cancelPendingStreamFrame();
-        setFollowUpStreaming('');
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        setErrorMsg(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (abortRef.current === controller) {
-          abortRef.current = null;
-          setFollowUpRunning(false);
-        }
-      }
-    },
-    [
-      result,
-      isHistoricalView,
-      nanoStatus,
-      nanoTaggedTerms,
-      categories,
-      combinedVault,
-      followUps,
-      runMetrics?.sentPayloadText,
-      redaction.redactedText,
-      effectiveInferenceMode,
-      remoteSettings.systemPromptStyle,
-      cancelPendingStreamFrame,
-      scheduleStreamUpdate,
-    ]
-  );
-
-  const handleExportSafeDocument = useCallback(
-    async (format: SafeDocumentExportFormat) => {
-      if (isHistoricalView || (!rawText.trim() && !originalFile) || exportingSafeFile) return;
-      setExportingSafeFile(true);
-      setErrorMsg(null);
-      setExportNotice(null);
-      try {
-        const { exportSanitizedDocumentAs } = await import('./services/fileRedactor');
-        const activeSession =
-          documentSessionRef.current && documentSessionRef.current.file === originalFile
-            ? documentSessionRef.current
-            : null;
-        const redacted = await exportSanitizedDocumentAs(rawText, originalFile, format, {
-          extraSensitiveTerms: nanoTaggedTerms,
-          enabledCategories: categories,
-          smartContextGuard,
-          ignoredValues,
-          manualBoxes: manualPdfBoxes,
-          cachedPdf: activeSession?.pdf,
-          cachedDocx: activeSession?.docx,
-        });
-        const url = URL.createObjectURL(redacted.blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = redacted.fileName;
-        a.click();
-        URL.revokeObjectURL(url);
-        const protectedTotal = redacted.contextAnalysis.activeVault.length + manualPdfBoxes.length;
-        setExportNotice(
-          `Exported ${redacted.fileName} · ${protectedTotal} item${protectedTotal === 1 ? '' : 's'} protected · 0 leaks`
-        );
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : String(err));
-      } finally {
-        setExportingSafeFile(false);
-      }
-    },
-    [
-      isHistoricalView,
-      rawText,
-      originalFile,
-      exportingSafeFile,
-      nanoTaggedTerms,
-      categories,
-      smartContextGuard,
-      ignoredValues,
-      manualPdfBoxes,
-    ]
-  );
-
-  const handleCopyReport = useCallback(async () => {
-    if (!displayedMarkdown || result?.nanoUnavailable || result?.wasMockEcho) return;
-    await navigator.clipboard.writeText(displayedMarkdown);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  }, [displayedMarkdown, result?.nanoUnavailable, result?.wasMockEcho]);
-
-  const handleSaveToFirestore = useCallback(async () => {
-    if (!result || isHistoricalView || result.nanoUnavailable || result.wasMockEcho) return;
-    setSavingHistory(true);
-    setSavedNotice(null);
-    try {
-      const mod = await loadHistoryStore();
-      const payload = mod.sanitizeAnalysisPayload({
-        task,
-        inferenceSource: result.inferenceSource,
-        modelUsed: result.modelUsed,
-        latencyMs: result.latencyMs,
-        ttftMs: result.ttftMs ?? result.latencyMs,
-        piiCount: runMetrics?.sentVaultCount ?? combinedVault.length,
-        bytesShielded: runMetrics?.sentBytesShielded ?? redaction.bytesShielded,
-        redactedPreview: (runMetrics?.sentPayloadText ?? redaction.redactedText).slice(0, 180),
-        analysisText: result.text,
-      });
-      await mod.saveAnonymizedAnalysis(payload);
-      setSavedNotice('Saved anonymized snapshot without private values.');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingHistory(false);
-    }
-  }, [result, isHistoricalView, task, runMetrics, combinedVault.length, redaction, loadHistoryStore]);
-
-  const handleSelectHistory = useCallback(
-    (item: SavedAnalysis) => {
-      abortRef.current?.abort();
-      cancelPendingStreamFrame();
-      setRunning(false);
-      setFollowUpRunning(false);
-      setIsHistoricalView(true);
-      setRehydrate(false);
-      setSavedNotice(null);
-      setErrorMsg(null);
-      setOutputTab('ai_check');
-      setResult({
-        text: item.analysisText,
-        inferenceSource: item.inferenceSource === 'ON_DEVICE' ? 'ON_DEVICE' : 'IN_CLOUD',
-        latencyMs: item.latencyMs,
-        ttftMs: item.ttftMs || item.latencyMs,
-        modelUsed: item.modelUsed,
-      });
-      setRunMetrics(null);
-      setFollowUps([]);
-      setFollowUpStreaming('');
-    },
-    [cancelPendingStreamFrame]
-  );
-
-  const handleDeleteHistory = useCallback(
-    (id: string) => {
-      loadHistoryStore()
-        .then((mod) => mod.deleteSavedAnalysis(id))
-        .catch(() => {});
-    },
-    [loadHistoryStore]
-  );
+  const handleSwitchToHybrid = useCallback(() => setAppMode('hybrid'), []);
 
   function saveLocalDebugToken() {
     const trimmed = debugTokenInput.trim();
@@ -1059,16 +209,6 @@ export default function App() {
     else localStorage.removeItem('privaguard_appcheck_debug');
     window.location.reload();
   }
-
-  const handleOpenImageRedactor = useCallback(() => setShowImageRedactor(true), []);
-  const handleRemoveImage = useCallback(() => {
-    setAttachedImage(null);
-    setImageMaskCount(0);
-  }, []);
-  const handleToggleRehydrate = useCallback(() => {
-    if (!isHistoricalView) setRehydrate((r) => !r);
-  }, [isHistoricalView]);
-  const handleSwitchToHybrid = useCallback(() => setAppMode('hybrid'), []);
 
   return (
     <div className="flex min-h-screen flex-col overflow-x-clip bg-[var(--n-bg)] text-[var(--n-text)] lg:h-screen lg:overflow-hidden">
@@ -1104,7 +244,6 @@ export default function App() {
               </button>
             )}
 
-            {/* Clean 2-Mode Switch: Always chooses the fastest optimal path automatically */}
             <div
               role="group"
               aria-label="Privacy mode"
@@ -1112,7 +251,7 @@ export default function App() {
             >
               <button
                 type="button"
-                disabled={running || !isOnline}
+                disabled={ai.running || !isOnline}
                 aria-pressed={!isOnDeviceMode}
                 onClick={() => setAppMode('hybrid')}
                 title="Fastest optimal Hybrid AI: local redaction + on-device Nano + Gemini Cloud on masked tokens (0 B raw PII)"
@@ -1127,7 +266,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                disabled={running}
+                disabled={ai.running}
                 aria-pressed={isOnDeviceMode}
                 onClick={() => setAppMode('on_device')}
                 title="100% air-gapped local device processing (0 B network traffic)"
@@ -1146,17 +285,14 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowRulesDrawer(true)}
-              aria-label={`Rules (${redaction.vault.length} hidden in local vault)`}
+              title={`Protection rules (${doc.redaction.vault.length} hidden in local vault)`}
               className="inline-flex min-h-[30px] items-center gap-1 rounded-md px-1.5 py-1 text-[12.5px] font-medium text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)] sm:gap-1.5 sm:px-2"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">Rules</span>
-              {redaction.vault.length > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="rounded bg-[var(--n-accent-soft)] px-1.5 py-0.2 font-mono text-[11px] tabular-nums text-[var(--n-accent)]"
-                >
-                  {redaction.vault.length}
+              <span className="sr-only sm:not-sr-only">Rules</span>
+              {doc.redaction.vault.length > 0 && (
+                <span className="rounded bg-[var(--n-accent-soft)] px-1.5 py-0.2 font-mono text-[11px] tabular-nums text-[var(--n-accent)]">
+                  {doc.redaction.vault.length}
                 </span>
               )}
             </button>
@@ -1164,17 +300,14 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowHistoryDrawer(true)}
-              aria-label={`History (${history.length} saved snapshots)`}
+              title={`History (${ai.history.length} saved snapshots)`}
               className="inline-flex min-h-[30px] items-center gap-1 rounded-md px-1.5 py-1 text-[12.5px] font-medium text-[var(--n-muted)] transition hover:bg-[var(--n-hover)] hover:text-[var(--n-text)] sm:gap-1.5 sm:px-2"
             >
               <History className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">History</span>
-              {history.length > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="rounded bg-[var(--n-surface)] px-1.5 py-0.2 font-mono text-[11px] tabular-nums text-[var(--n-text)]"
-                >
-                  {history.length}
+              <span className="sr-only sm:not-sr-only">History</span>
+              {ai.history.length > 0 && (
+                <span className="rounded bg-[var(--n-surface)] px-1.5 py-0.2 font-mono text-[11px] tabular-nums text-[var(--n-text)]">
+                  {ai.history.length}
                 </span>
               )}
             </button>
@@ -1196,34 +329,34 @@ export default function App() {
       <main id="main-content" className="min-h-0 flex-1">
         <div className="mx-auto grid max-w-[1680px] grid-cols-1 lg:h-full lg:grid-cols-2">
           <DocumentInputPanel
-            rawText={rawText}
-            onRawTextChange={handleRawTextChange}
-            onSelectSample={handleSelectSample}
-            onTextFileUpload={handleTextFileUpload}
-            onImageUpload={handleImageUpload}
-            onFileDrop={handleFileDrop}
-            extractingFile={extractingFile}
-            fileMeta={fileMeta}
-            onClearFileMeta={handleClearFileMeta}
-            originalFile={originalFile}
-            documentSession={documentSession}
+            rawText={doc.rawText}
+            onRawTextChange={doc.handleRawTextChange}
+            onSelectSample={doc.handleSelectSample}
+            onTextFileUpload={doc.handleTextFileUpload}
+            onImageUpload={doc.handleImageUpload}
+            onFileDrop={doc.handleFileDrop}
+            extractingFile={doc.extractingFile}
+            fileMeta={doc.fileMeta}
+            onClearFileMeta={doc.handleClearFileMeta}
+            originalFile={doc.originalFile}
+            documentSession={doc.documentSession}
             sourceTab={sourceTab}
             onSourceTabChange={setSourceTab}
-            redaction={redaction}
-            smartContextGuard={smartContextGuard}
-            onToggleSmartContextGuard={handleToggleSmartContextGuard}
-            contextGuardSummary={contextAnalysis.summaryLabel}
-            keptSafeCount={contextAnalysis.keptSafeByContext.length}
-            ignoredValues={ignoredValues}
-            onWhitelistValue={handleWhitelistValue}
-            onRestoreWhitelisted={handleRestoreWhitelisted}
-            manualPdfBoxes={manualPdfBoxes}
-            onAddManualBox={handleAddManualBox}
-            onRemoveManualBox={handleRemoveManualBox}
-            attachedImage={attachedImage}
-            imageMaskCount={imageMaskCount}
-            onOpenImageRedactor={handleOpenImageRedactor}
-            onRemoveImage={handleRemoveImage}
+            redaction={doc.redaction}
+            smartContextGuard={doc.smartContextGuard}
+            onToggleSmartContextGuard={doc.handleToggleSmartContextGuard}
+            contextGuardSummary={doc.contextAnalysis.summaryLabel}
+            keptSafeCount={doc.contextAnalysis.keptSafeByContext.length}
+            ignoredValues={doc.ignoredValues}
+            onWhitelistValue={doc.handleWhitelistValue}
+            onRestoreWhitelisted={doc.handleRestoreWhitelisted}
+            manualPdfBoxes={doc.manualPdfBoxes}
+            onAddManualBox={doc.handleAddManualBox}
+            onRemoveManualBox={doc.handleRemoveManualBox}
+            attachedImage={doc.attachedImage}
+            imageMaskCount={doc.imageMaskCount}
+            onOpenImageRedactor={doc.handleOpenImageRedactor}
+            onRemoveImage={doc.handleRemoveImage}
             previewScrollRef={leftPreviewScrollRef}
             onPreviewScrollSync={handleLeftPreviewScroll}
           />
@@ -1232,46 +365,46 @@ export default function App() {
             <AnalysisOutputPanel
               outputTab={outputTab}
               onOutputTabChange={setOutputTab}
-              rawText={rawText}
-              originalFile={originalFile}
-              documentSession={documentSession}
-              redaction={redaction}
-              leakCheck={leakCheck}
-              ignoredValues={ignoredValues}
-              manualPdfBoxes={manualPdfBoxes}
-              onWhitelistValue={handleWhitelistValue}
-              onRestoreWhitelisted={handleRestoreWhitelisted}
-              outgoingPrompt={outgoingPrompt}
-              task={task}
-              onTaskChange={setTask}
+              rawText={doc.rawText}
+              originalFile={doc.originalFile}
+              documentSession={doc.documentSession}
+              redaction={doc.redaction}
+              leakCheck={doc.leakCheck}
+              ignoredValues={doc.ignoredValues}
+              manualPdfBoxes={doc.manualPdfBoxes}
+              onWhitelistValue={doc.handleWhitelistValue}
+              onRestoreWhitelisted={doc.handleRestoreWhitelisted}
+              outgoingPrompt={ai.outgoingPrompt}
+              task={ai.task}
+              onTaskChange={ai.setTask}
               isOnDeviceMode={isOnDeviceMode}
-              nanoFoundCount={redaction.sourceCounts.nano}
-              result={result}
-              streamingAudit={streamingAudit}
-              runMetrics={runMetrics}
-              isHistoricalView={isHistoricalView}
-              displayedMarkdown={displayedMarkdown}
-              running={running}
-              errorMsg={errorMsg}
-              vault={combinedVault}
-              vaultLookup={vaultLookup}
-              rehydrate={rehydrate}
-              onToggleRehydrate={handleToggleRehydrate}
-              savingHistory={savingHistory}
-              savedNotice={savedNotice}
-              onSaveToFirestore={handleSaveToFirestore}
-              copied={copied}
-              onCopyReport={handleCopyReport}
-              exportingSafeFile={exportingSafeFile}
-              exportNotice={exportNotice}
-              onExportSafeDocument={handleExportSafeDocument}
-              onRunPipeline={handleRunPipeline}
-              onStop={handleStop}
+              nanoFoundCount={doc.redaction.sourceCounts.nano}
+              result={ai.result}
+              streamingAudit={ai.streamingAudit}
+              runMetrics={ai.runMetrics}
+              isHistoricalView={ai.isHistoricalView}
+              displayedMarkdown={ai.displayedMarkdown}
+              running={ai.running}
+              errorMsg={ai.errorMsg}
+              vault={ai.combinedVault}
+              vaultLookup={ai.vaultLookup}
+              rehydrate={ai.rehydrate}
+              onToggleRehydrate={ai.handleToggleRehydrate}
+              savingHistory={ai.savingHistory}
+              savedNotice={ai.savedNotice}
+              onSaveToFirestore={ai.handleSaveToFirestore}
+              copied={ai.copied}
+              onCopyReport={ai.handleCopyReport}
+              exportingSafeFile={doc.exportingSafeFile}
+              exportNotice={doc.exportNotice}
+              onExportSafeDocument={doc.handleExportSafeDocument}
+              onRunPipeline={ai.handleRunPipeline}
+              onStop={ai.handleStop}
               onSwitchToHybrid={handleSwitchToHybrid}
-              followUps={followUps}
-              followUpStreaming={followUpStreaming}
-              followUpRunning={followUpRunning}
-              onSendFollowUp={handleSendFollowUp}
+              followUps={ai.followUps}
+              followUpStreaming={ai.followUpStreaming}
+              followUpRunning={ai.followUpRunning}
+              onSendFollowUp={ai.handleSendFollowUp}
               previewScrollRef={rightPreviewScrollRef}
               onPreviewScrollSync={handleRightPreviewScroll}
             />
@@ -1282,10 +415,10 @@ export default function App() {
       {showHistoryDrawer && (
         <Suspense fallback={null}>
           <HistoryDrawer
-            history={history}
-            firestoreError={firestoreError}
-            onSelect={handleSelectHistory}
-            onDelete={handleDeleteHistory}
+            history={ai.history}
+            firestoreError={ai.firestoreError}
+            onSelect={ai.handleSelectHistory}
+            onDelete={ai.handleDeleteHistory}
             onClose={() => setShowHistoryDrawer(false)}
           />
         </Suspense>
@@ -1294,14 +427,14 @@ export default function App() {
       {showRulesDrawer && (
         <Suspense fallback={null}>
           <ProtectionDrawer
-            categories={categories}
-            onToggleCategory={handleToggleCategory}
-            smartContextGuard={smartContextGuard}
-            onToggleSmartContextGuard={handleToggleSmartContextGuard}
-            redaction={redaction}
-            ignoredValues={ignoredValues}
-            onWhitelistValue={handleWhitelistValue}
-            onRestoreWhitelisted={handleRestoreWhitelisted}
+            categories={doc.categories}
+            onToggleCategory={doc.handleToggleCategory}
+            smartContextGuard={doc.smartContextGuard}
+            onToggleSmartContextGuard={doc.handleToggleSmartContextGuard}
+            redaction={doc.redaction}
+            ignoredValues={doc.ignoredValues}
+            onWhitelistValue={doc.handleWhitelistValue}
+            onRestoreWhitelisted={doc.handleRestoreWhitelisted}
             isLocalhost={isLocalhost}
             onOpenDebugModal={() => setShowDebugModal(true)}
             onClose={() => setShowRulesDrawer(false)}
@@ -1309,18 +442,14 @@ export default function App() {
         </Suspense>
       )}
 
-      {showImageRedactor && attachedImage && (
+      {doc.showImageRedactor && doc.attachedImage && (
         <Suspense fallback={null}>
           <ImageRedactorModal
-            image={attachedImage}
-            extraTerms={extraTerms}
-            categories={categories}
-            onApply={(redactedImg, count) => {
-              setAttachedImage(redactedImg);
-              setImageMaskCount((prev) => prev + count);
-              setShowImageRedactor(false);
-            }}
-            onClose={() => setShowImageRedactor(false)}
+            image={doc.attachedImage}
+            extraTerms={doc.extraTerms}
+            categories={doc.categories}
+            onApply={doc.handleApplyImageRedaction}
+            onClose={doc.handleCloseImageRedactor}
           />
         </Suspense>
       )}
