@@ -227,9 +227,6 @@ export default function App() {
             <h1 className="whitespace-nowrap text-[13.5px] font-semibold tracking-tight text-[var(--n-text)] sm:text-[14.5px]">
               PrivaGuard
             </h1>
-            <span className="hidden rounded-full bg-[var(--n-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--n-muted)] md:inline-flex">
-              {isOnDeviceMode ? '0 B network' : '0 B raw PII to cloud'}
-            </span>
           </div>
 
           <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
@@ -254,7 +251,7 @@ export default function App() {
                 disabled={ai.running || !isOnline}
                 aria-pressed={!isOnDeviceMode}
                 onClick={() => setAppMode('hybrid')}
-                title="Fastest optimal Hybrid AI: local redaction + on-device Nano + Gemini Cloud on masked tokens (0 B raw PII)"
+                title="Fastest optimal Hybrid AI: local redaction + on-device Nano + Gemini Cloud on masked tokens"
                 className={`inline-flex min-h-[26px] items-center gap-1 whitespace-nowrap rounded-[4px] px-2 py-0.5 text-[11.5px] font-medium transition disabled:opacity-45 sm:text-[12px] ${
                   !isOnDeviceMode
                     ? 'bg-[var(--n-bg)] text-[var(--n-text)] shadow-2xs ring-1 ring-[var(--n-border)]'
