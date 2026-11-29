@@ -3,7 +3,7 @@
 > **Safe-Document-First Hybrid AI Studio — sanitize confidential files locally in milliseconds, export in your exact format, and run Cloud AI with 0 detected raw PII leaving your browser.**
 
 **Live Demo:** https://buildhybridai-tuananh.web.app  
-**Demo Video (2:21, 1080p):** https://youtu.be/RKsPo-4NGts  
+**Demo Video (2:49, 1080p):** https://youtu.be/SXY5sqI5Gc0  
 **Source Code:** https://github.com/tuananh810-fake/privaguard-hybrid-ai
 
 ---
@@ -60,6 +60,6 @@ PrivaGuard AI is a fast, zero-bloat **Safe-Document-First Redaction Studio** whe
 ---
 
 ## What's next
-- Optional WebGPU/ONNX NER fallback for browsers without Chrome's Prompt API.
-- Custom enterprise policy packs distributed via Firebase Remote Config (HIPAA, PCI-DSS, Vietnam PDPD Decree 13).
-- Batch multi-file local redaction queue and Chrome Web Store publishing for the MV3 companion extension.
+- **Daily Browser Extension:** Bring the same pure TypeScript redaction core inline into ChatGPT, Gemini, and Claude tabs so users can shield prompts and uploads every day without switching web apps.
+- **Custom Enterprise & Regional Policy Packs:** Distribute tailored compliance rules (HIPAA, regional privacy regulations) dynamically via Firebase Remote Config without redeploying.
+- **WebGPU/ONNX Local NER & Batch Queue:** Optional on-device entity discovery for browsers without Chrome's built-in Prompt API, plus multi-file batch local redaction.
