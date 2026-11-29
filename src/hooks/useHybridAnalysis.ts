@@ -112,6 +112,8 @@ export function useHybridAnalysis({
   }, []);
 
   useEffect(() => {
+    if (isOnDeviceMode) return;
+
     let unsubFirestore: (() => void) | null = null;
     let cancelled = false;
 
@@ -153,7 +155,7 @@ export function useHybridAnalysis({
       if (timerId !== null) window.clearTimeout(timerId);
       unsubFirestore?.();
     };
-  }, [loadHistoryStore, cancelPendingStreamFrame]);
+  }, [isOnDeviceMode, loadHistoryStore, cancelPendingStreamFrame]);
 
   const scheduleStreamUpdate = useCallback(
     (setter: React.Dispatch<React.SetStateAction<string>>, text: string) => {
@@ -256,11 +258,15 @@ export function useHybridAnalysis({
 
       let finalRedaction = redaction;
       if (!canReuseMemoized) {
-        const nanoTerms: TaggedSensitiveTerm[] = discovered.map((e) => ({
-          text: e.text,
-          source: 'nano',
-          category: e.type,
-        }));
+        const manualTerms = nanoTaggedTerms.filter((t) => t.source === 'manual');
+        const nanoTerms: TaggedSensitiveTerm[] = [
+          ...manualTerms,
+          ...discovered.map((e) => ({
+            text: e.text,
+            source: 'nano' as const,
+            category: e.type,
+          })),
+        ];
         const finalContext = analyzeWithContextGuard(rawText, {
           extraSensitiveTerms: nanoTerms,
           enabledCategories: categories,
@@ -339,6 +345,7 @@ export function useHybridAnalysis({
     rawText,
     deferredRawText,
     aiDiscoveredEntities,
+    nanoTaggedTerms,
     redaction,
     nanoStatus,
     categories,

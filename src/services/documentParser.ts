@@ -25,7 +25,7 @@ export function getFileExtension(fileName: string): string {
 export function classifyDroppedFile(file: {
   name: string;
   type?: string;
-}): 'pdf' | 'docx' | 'text' | 'image' | 'unsupported' {
+}): 'pdf' | 'docx' | 'xlsx' | 'text' | 'image' | 'unsupported' {
   const ext = getFileExtension(file.name);
   const mime = (file.type || '').toLowerCase();
   if (ext === 'pdf' || mime === 'application/pdf') return 'pdf';
@@ -34,6 +34,12 @@ export function classifyDroppedFile(file: {
     mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
   ) {
     return 'docx';
+  }
+  if (
+    ext === 'xlsx' ||
+    mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  ) {
+    return 'xlsx';
   }
   if (IMAGE_EXTENSIONS.has(ext) || mime.startsWith('image/')) return 'image';
   if (TEXT_EXTENSIONS.has(ext) || mime.startsWith('text/')) return 'text';

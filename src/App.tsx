@@ -42,8 +42,11 @@ export default function App() {
     return localStorage.getItem('privaguard_theme') === 'dark' ? 'dark' : 'light';
   });
 
-  // 2-Mode architecture: always picks the fastest optimal path automatically
-  const [appMode, setAppMode] = useState<AppMode>('hybrid');
+  // 2-Mode architecture: persisted preference; On-Device mode blocks all background network traffic
+  const [appMode, setAppMode] = useState<AppMode>(() => {
+    if (typeof localStorage === 'undefined') return 'hybrid';
+    return localStorage.getItem('privaguard_mode') === 'on_device' ? 'on_device' : 'hybrid';
+  });
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [nanoStatus, setNanoStatus] = useState<NanoAvailability>('unavailable');
   const [remoteSettings, setRemoteSettings] = useState<RemoteSettings>({
@@ -118,6 +121,14 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem('privaguard_mode', appMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [appMode]);
+
+  useEffect(() => {
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
     const onSwUpdated = () => setSwUpdateReady(true);
@@ -129,16 +140,19 @@ export default function App() {
       .then((status) => setNanoStatus(status))
       .catch(() => setNanoStatus('unavailable'));
 
-    loadRemoteSettings()
-      .then((cfg) => setRemoteSettings(cfg))
-      .catch(() => {});
-
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('privaguard:sw-updated', onSwUpdated);
     };
   }, []);
+
+  useEffect(() => {
+    if (isOnDeviceMode) return;
+    loadRemoteSettings()
+      .then((cfg) => setRemoteSettings(cfg))
+      .catch(() => {});
+  }, [isOnDeviceMode]);
 
   const handleBeforeDocumentReset = useCallback(() => {
     resetAnalysisRef.current();
@@ -365,6 +379,9 @@ export default function App() {
               rawText={doc.rawText}
               originalFile={doc.originalFile}
               documentSession={doc.documentSession}
+              attachedImage={doc.attachedImage}
+              imageMaskCount={doc.imageMaskCount}
+              onOpenImageRedactor={doc.handleOpenImageRedactor}
               redaction={doc.redaction}
               leakCheck={doc.leakCheck}
               ignoredValues={doc.ignoredValues}
@@ -428,6 +445,9 @@ export default function App() {
             onToggleCategory={doc.handleToggleCategory}
             smartContextGuard={doc.smartContextGuard}
             onToggleSmartContextGuard={doc.handleToggleSmartContextGuard}
+            customTerms={doc.customTerms}
+            onAddCustomTerm={doc.handleAddCustomTerm}
+            onRemoveCustomTerm={doc.handleRemoveCustomTerm}
             redaction={doc.redaction}
             ignoredValues={doc.ignoredValues}
             onWhitelistValue={doc.handleWhitelistValue}

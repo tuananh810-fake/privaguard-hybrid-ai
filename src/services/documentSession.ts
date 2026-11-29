@@ -49,6 +49,10 @@ export interface PdfCachedSession {
   bytes: Uint8Array;
   totalPages: number;
   pageCount: number;
+  /** Number of pages with 0 extractable text characters (likely scanned image pages). */
+  scannedPagesCount: number;
+  /** True when the PDF exceeded MAX_PDF_PAGES and remaining pages were trimmed. */
+  isTruncated: boolean;
   pageTexts: string[];
   pageItems: PdfTextSpanItem[][];
   fullText: string;
@@ -63,14 +67,23 @@ export interface DocxCachedSession {
   sanitizedHtml: string;
 }
 
+export interface XlsxCachedSession {
+  arrayBuffer: ArrayBuffer;
+  sheetCount: number;
+  rowCount: number;
+}
+
 export interface DocumentSession {
   id: string;
   file: File;
-  kind: 'pdf' | 'docx' | 'text';
+  kind: 'pdf' | 'docx' | 'xlsx' | 'text';
   text: string;
   meta: string;
+  /** Honest user-facing warning when a document is a scanned PDF (0 text layer) or truncated > 25 pages. */
+  warning?: string | null;
   pdf?: PdfCachedSession;
   docx?: DocxCachedSession;
+  xlsx?: XlsxCachedSession;
   dispose: () => void;
 }
 
@@ -133,16 +146,33 @@ export async function openDocumentSession(file: File): Promise<DocumentSession> 
 
     const pageItems = extracted.map((e) => e.items);
     const pageTexts = extracted.map((e) => e.body);
+    const scannedPagesCount = pageTexts.filter((t) => t.trim().length < 5).length;
+    const isTruncated = totalPages > MAX_PDF_PAGES;
     const displayText = extracted
       .map((e) => e.displayChunk)
       .filter(Boolean)
       .join('\n\n');
     const fullText = pageTexts.filter(Boolean).join('\n\n');
 
-    const truncatedNote =
-      totalPages > MAX_PDF_PAGES
-        ? ` (trimmed at page ${MAX_PDF_PAGES} of ${totalPages})`
-        : '';
+    const truncatedNote = isTruncated
+      ? ` (trimmed at page ${MAX_PDF_PAGES} of ${totalPages})`
+      : '';
+
+    const warnings: string[] = [];
+    if (scannedPagesCount === pageCount && pageCount > 0) {
+      warnings.push(
+        'Scanned / image-only PDF detected (no selectable text layer). Auto-text redaction cannot read image pixels — use "Cover area" on the left preview to mask sensitive regions before exporting.'
+      );
+    } else if (scannedPagesCount > 0) {
+      warnings.push(
+        `${scannedPagesCount} of ${pageCount} pages have no selectable text (likely scanned images). Inspect those pages and use "Cover area" if needed.`
+      );
+    }
+    if (isTruncated) {
+      warnings.push(
+        `This PDF has ${totalPages} pages; only the first ${MAX_PDF_PAGES} pages were scanned for text PII. Check pages ${MAX_PDF_PAGES + 1}–${totalPages} before sharing.`
+      );
+    }
 
     const renderedPages = new Map<number, CachedPdfPreviewPage>();
     const inFlightRenders = new Map<number, Promise<CachedPdfPreviewPage | null>>();
@@ -154,12 +184,15 @@ export async function openDocumentSession(file: File): Promise<DocumentSession> 
       kind: 'pdf',
       text: displayText,
       meta: `${file.name} · ${pageCount} page${pageCount === 1 ? '' : 's'} extracted locally${truncatedNote}`,
+      warning: warnings.length > 0 ? warnings.join(' ') : null,
       pdf: {
         pdfProxy,
         loadingTask,
         bytes,
         totalPages,
         pageCount,
+        scannedPagesCount,
+        isTruncated,
         pageTexts,
         pageItems,
         fullText,
@@ -213,6 +246,27 @@ export async function openDocumentSession(file: File): Promise<DocumentSession> 
     };
   }
 
+  if (kind === 'xlsx') {
+    const [{ extractXlsxBufferToCsv }, arrayBuffer] = await Promise.all([
+      import('./xlsxRedactor'),
+      file.arrayBuffer(),
+    ]);
+    const extracted = await extractXlsxBufferToCsv(arrayBuffer);
+    return {
+      id,
+      file,
+      kind: 'xlsx',
+      text: extracted.csvText,
+      meta: `${file.name} · ${extracted.sheetCount} sheet${extracted.sheetCount === 1 ? '' : 's'} · ${extracted.rowCount.toLocaleString()} rows extracted locally`,
+      xlsx: {
+        arrayBuffer,
+        sheetCount: extracted.sheetCount,
+        rowCount: extracted.rowCount,
+      },
+      dispose: () => {},
+    };
+  }
+
   if (kind === 'text') {
     const text = await file.text();
     const kb = Math.max(1, Math.round(file.size / 1024));
@@ -227,6 +281,6 @@ export async function openDocumentSession(file: File): Promise<DocumentSession> 
   }
 
   throw new Error(
-    `Unsupported file type "${file.name}". Please drop a PDF, DOCX, TXT/MD/LOG/JSON/CSV, or PNG/JPG/WebP image.`
+    `Unsupported file type "${file.name}". Please drop a PDF, Word (.docx), Excel (.xlsx), CSV, JSON, Markdown, text, or PNG/JPG/WebP image.`
   );
 }

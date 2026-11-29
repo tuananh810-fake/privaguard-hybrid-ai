@@ -41,6 +41,7 @@ export function useDocumentWorkflow({
 
   const [categories, setCategories] = useState<CategoryFilter>(DEFAULT_CATEGORY_FILTER);
   const [smartContextGuard, setSmartContextGuard] = useState(true);
+  const [customTerms, setCustomTerms] = useState<string[]>([]);
   const [ignoredValues, setIgnoredValues] = useState<string[]>([]);
   const [manualPdfBoxes, setManualPdfBoxes] = useState<ManualPdfBox[]>([]);
   const [attachedImage, setAttachedImage] = useState<AttachedImage | null>(null);
@@ -194,13 +195,19 @@ export function useDocumentWorkflow({
   );
 
   const nanoTaggedTerms = useMemo<TaggedSensitiveTerm[]>(
-    () =>
-      aiDiscoveredEntities.map((e) => ({
+    () => [
+      ...customTerms.map((text) => ({
+        text,
+        source: 'manual' as const,
+        category: 'CUSTOM' as const,
+      })),
+      ...aiDiscoveredEntities.map((e) => ({
         text: e.text,
-        source: 'nano',
+        source: 'nano' as const,
         category: e.type,
       })),
-    [aiDiscoveredEntities]
+    ],
+    [customTerms, aiDiscoveredEntities]
   );
 
   const extraTerms = useMemo(() => nanoTaggedTerms.map((t) => t.text), [nanoTaggedTerms]);
@@ -222,6 +229,19 @@ export function useDocumentWorkflow({
     () => verifyZeroLeak(redaction.redactedText, redaction.vault),
     [redaction]
   );
+
+  const handleAddCustomTerm = useCallback((term: string) => {
+    const clean = term.trim();
+    if (clean.length < 2) return;
+    setCustomTerms((prev) =>
+      prev.some((t) => t.toLowerCase() === clean.toLowerCase()) ? prev : [...prev, clean]
+    );
+  }, []);
+
+  const handleRemoveCustomTerm = useCallback((term: string) => {
+    const target = term.trim().toLowerCase();
+    setCustomTerms((prev) => prev.filter((t) => t.toLowerCase() !== target));
+  }, []);
 
   const handleWhitelistValue = useCallback((value: string) => {
     const clean = value.trim();
@@ -405,6 +425,7 @@ export function useDocumentWorkflow({
           manualBoxes: manualPdfBoxes,
           cachedPdf: activeSession?.pdf,
           cachedDocx: activeSession?.docx,
+          cachedXlsx: activeSession?.xlsx,
         });
         const url = URL.createObjectURL(redacted.blob);
         const a = document.createElement('a');
@@ -457,6 +478,7 @@ export function useDocumentWorkflow({
     extractingFile,
     categories,
     smartContextGuard,
+    customTerms,
     ignoredValues,
     manualPdfBoxes,
     attachedImage,
@@ -477,6 +499,8 @@ export function useDocumentWorkflow({
     handleImageUpload,
     handleFileDrop,
     handleClearFileMeta,
+    handleAddCustomTerm,
+    handleRemoveCustomTerm,
     handleWhitelistValue,
     handleRestoreWhitelisted,
     handleAddManualBox,

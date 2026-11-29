@@ -1,4 +1,5 @@
-import { type CategoryFilter, DEFAULT_CATEGORY_FILTER, redactLocally } from './piiVault.ts';
+import { type CategoryFilter, DEFAULT_CATEGORY_FILTER } from './piiVault.ts';
+import { analyzeWithContextGuard } from './sensitivityEngine.ts';
 
 export interface OcrBBox {
   x0: number;
@@ -67,16 +68,34 @@ export function matchPiiBoxesFromOcrLines(
     }
   };
 
+  // Run full Tier 0 + Tier 1.5 bilingual PII engine across the entire OCR document
+  // so multi-line ID cards / forms (names, DOBs, student IDs, addresses) are detected accurately
+  const fullOcrText = lines.map((l) => (l.text || '').trim()).filter(Boolean).join('\n');
+  const fullAnalysis = fullOcrText
+    ? analyzeWithContextGuard(fullOcrText, {
+        extraSensitiveTerms: extraTerms,
+        enabledCategories: categories,
+        smartContextGuard: false,
+      })
+    : null;
+  const fullVault = fullAnalysis?.activeVault ?? [];
+
   for (const line of lines) {
     const lineText = (line.text || '').trim();
     if (!lineText) continue;
 
-    const redaction = redactLocally(lineText, extraTerms, categories);
-    if (redaction.vault.length === 0) continue;
+    const lineNorm = normalizeToken(lineText);
+    const lineCompact = lineNorm.replace(/\s+/g, '');
+    const lineEntries = fullVault.filter((entry) => {
+      const targetNorm = normalizeToken(entry.original);
+      const targetCompact = targetNorm.replace(/\s+/g, '');
+      return lineNorm.includes(targetNorm) || (targetCompact.length >= 4 && lineCompact.includes(targetCompact));
+    });
+    if (lineEntries.length === 0) continue;
 
     const words = (line.words || []).filter((w) => w.text && w.text.trim().length > 0);
 
-    for (const entry of redaction.vault) {
+    for (const entry of lineEntries) {
       const targetNorm = normalizeToken(entry.original);
       const targetCompact = targetNorm.replace(/\s+/g, '');
       let foundWordMatch = false;

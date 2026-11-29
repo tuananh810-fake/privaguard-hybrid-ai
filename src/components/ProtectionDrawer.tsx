@@ -1,11 +1,11 @@
-import React, { memo, useEffect, useRef } from 'react';
-import { Eye, KeyRound, RotateCcw, Shield, X } from 'lucide-react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Eye, KeyRound, Plus, RotateCcw, Search, Shield, X } from 'lucide-react';
 import { CategoryFilter, PiiCategory, RedactionResult } from '../services/piiVault';
 
 export const CATEGORY_LABELS: { key: PiiCategory; label: string }[] = [
   { key: 'SECRET', label: 'API keys & secrets' },
   { key: 'CARD', label: 'Cards & IBAN' },
-  { key: 'ID', label: 'IDs (CCCD, Student, SSN)' },
+  { key: 'ID', label: 'IDs (CCCD, Student, Bank, BHYT)' },
   { key: 'DOB', label: 'Dates of birth' },
   { key: 'EMAIL', label: 'Emails' },
   { key: 'PHONE', label: 'Phones' },
@@ -20,6 +20,9 @@ interface ProtectionDrawerProps {
   onToggleCategory: (key: PiiCategory) => void;
   smartContextGuard: boolean;
   onToggleSmartContextGuard: () => void;
+  customTerms: string[];
+  onAddCustomTerm: (term: string) => void;
+  onRemoveCustomTerm: (term: string) => void;
   redaction: RedactionResult;
   ignoredValues: string[];
   onWhitelistValue: (val: string) => void;
@@ -31,9 +34,8 @@ interface ProtectionDrawerProps {
 
 /**
  * Lean Protection Rules & RAM Vault Drawer:
- * Contains ONLY controls that directly serve the user's document privacy workflow
- * (category toggles, smart context guard, and live local vault inspection/whitelisting).
- * Zero developer plumbing or redundant model selectors.
+ * Category toggles, smart context filter, quick session-only custom word hiding,
+ * and searchable local RAM vault inspection/whitelisting.
  */
 export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
   ({
@@ -41,6 +43,9 @@ export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
     onToggleCategory,
     smartContextGuard,
     onToggleSmartContextGuard,
+    customTerms,
+    onAddCustomTerm,
+    onRemoveCustomTerm,
     redaction,
     ignoredValues,
     onWhitelistValue,
@@ -51,6 +56,8 @@ export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
   }) => {
     const asideRef = useRef<HTMLElement>(null);
     const closeBtnRef = useRef<HTMLButtonElement>(null);
+    const [customInput, setCustomInput] = useState('');
+    const [vaultSearch, setVaultSearch] = useState('');
 
     useEffect(() => {
       const prevFocused = document.activeElement as HTMLElement | null;
@@ -85,6 +92,25 @@ export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
         prevFocused?.focus?.();
       };
     }, [onClose]);
+
+    const filteredVault = useMemo(() => {
+      const q = vaultSearch.trim().toLowerCase();
+      if (!q) return redaction.vault;
+      return redaction.vault.filter(
+        (entry) =>
+          entry.original.toLowerCase().includes(q) ||
+          entry.token.toLowerCase().includes(q) ||
+          entry.category.toLowerCase().includes(q)
+      );
+    }, [redaction.vault, vaultSearch]);
+
+    function handleCustomSubmit(e: React.FormEvent) {
+      e.preventDefault();
+      const trimmed = customInput.trim();
+      if (trimmed.length < 2) return;
+      onAddCustomTerm(trimmed);
+      setCustomInput('');
+    }
 
     return (
       <div
@@ -132,11 +158,10 @@ export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
                       key={cat.key}
                       aria-pressed={active}
                       onClick={() => onToggleCategory(cat.key)}
-                      className={`rounded-md border px-2.5 py-1 text-[12.5px] font-medium transition ${
-                        active
-                          ? 'border-[var(--n-accent-border)] bg-[var(--n-accent-soft)] text-[var(--n-accent)]'
-                          : 'border-[var(--n-border)] bg-[var(--n-bg)] text-[var(--n-muted)] hover:bg-[var(--n-hover)]'
-                      }`}
+                      className={`rounded-md border px-2.5 py-1 text-[12.5px] font-medium transition ${active
+                        ? 'border-[var(--n-accent-border)] bg-[var(--n-accent-soft)] text-[var(--n-accent)]'
+                        : 'border-[var(--n-border)] bg-[var(--n-bg)] text-[var(--n-muted)] hover:bg-[var(--n-hover)]'
+                        }`}
                     >
                       {active ? '✓ ' : '+ '}
                       {cat.label}
@@ -165,9 +190,52 @@ export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
                   className="h-4 w-4 shrink-0 accent-[var(--n-accent)]"
                 />
               </label>
+
+              {/* Lean 1-line custom word / codename redactor */}
+              <form onSubmit={handleCustomSubmit} className="flex items-center gap-1.5 pt-1">
+                <input
+                  id="custom-hide-term"
+                  name="customHideTerm"
+                  type="text"
+                  value={customInput}
+                  onChange={(e) => setCustomInput(e.target.value)}
+                  placeholder="Hide custom word (e.g. project codename, class ID)…"
+                  aria-label="Hide custom word or phrase"
+                  className="min-w-0 flex-1 rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] px-2.5 py-1.5 text-[12.5px] text-[var(--n-text)] placeholder:text-[var(--n-muted)] focus:border-[var(--n-accent)] focus:bg-[var(--n-bg)] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={customInput.trim().length < 2}
+                  className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-md bg-[var(--n-accent)] px-2.5 py-1 text-[12px] font-medium text-[var(--n-accent-fg)] transition hover:bg-[var(--n-accent-hover)] disabled:opacity-40"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Hide
+                </button>
+              </form>
+
+              {customTerms.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {customTerms.map((term) => (
+                    <span
+                      key={term}
+                      className="inline-flex items-center gap-1 rounded border border-[var(--n-accent-border)] bg-[var(--n-accent-soft)] px-2 py-0.5 font-mono text-[11px] text-[var(--n-accent)]"
+                    >
+                      <span className="max-w-[180px] truncate">{term}</span>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveCustomTerm(term)}
+                        aria-label={`Remove custom term ${term}`}
+                        className="rounded p-0.5 hover:bg-[var(--n-bg)]"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </section>
 
-            {/* 2. Live RAM Vault */}
+            {/* 2. Live Searchable RAM Vault */}
             <section className="space-y-2.5 border-t border-[var(--n-border)] pt-5">
               <div className="flex items-center justify-between">
                 <h3 className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--n-muted)]">
@@ -178,13 +246,44 @@ export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
                 </span>
               </div>
 
+              {redaction.breakdown.length > 1 && (
+                <div className="flex flex-wrap gap-1 font-mono text-[10.5px] text-[var(--n-muted)]">
+                  {redaction.breakdown.map((b) => (
+                    <span
+                      key={b.category}
+                      className="rounded border border-[var(--n-border)] bg-[var(--n-surface)] px-1.5 py-0.5 tabular-nums"
+                    >
+                      {b.category}: {b.count}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {redaction.vault.length > 6 && (
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--n-muted)]" />
+                  <input
+                    id="vault-search"
+                    name="vaultSearch"
+                    type="search"
+                    value={vaultSearch}
+                    onChange={(e) => setVaultSearch(e.target.value)}
+                    placeholder="Filter hidden items by name, ID, or token…"
+                    aria-label="Filter hidden vault items"
+                    className="w-full rounded-md border border-[var(--n-border)] bg-[var(--n-surface)] py-1.5 pl-8 pr-2.5 text-[12px] text-[var(--n-text)] placeholder:text-[var(--n-muted)] focus:border-[var(--n-accent)] focus:bg-[var(--n-bg)] focus:outline-none"
+                  />
+                </div>
+              )}
+
               <div className="max-h-72 space-y-1 overflow-y-auto rounded-lg border border-[var(--n-border)] bg-[var(--n-surface)] p-2 font-mono text-[12px]">
-                {redaction.vault.length === 0 ? (
+                {filteredVault.length === 0 ? (
                   <p className="p-2 font-sans text-[12.5px] text-[var(--n-muted)]">
-                    No private items hidden in the current document.
+                    {redaction.vault.length === 0
+                      ? 'No private items hidden in the current document.'
+                      : `No hidden items match "${vaultSearch.trim()}".`}
                   </p>
                 ) : (
-                  redaction.vault.map((entry) => (
+                  filteredVault.map((entry) => (
                     <div
                       key={entry.token}
                       className="flex items-center justify-between gap-2 rounded px-2 py-1.5 hover:bg-[var(--n-hover)]"
@@ -192,9 +291,9 @@ export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span className="font-medium text-[var(--n-accent)]">{entry.token}</span>
-                          {entry.source === 'nano' && (
+                          {entry.source !== 'regex' && (
                             <span className="rounded bg-[var(--n-bg)] px-1 text-[10px] font-sans text-[var(--n-muted)]">
-                              Nano
+                              {entry.source === 'nano' ? 'Nano' : 'Custom'}
                             </span>
                           )}
                         </div>

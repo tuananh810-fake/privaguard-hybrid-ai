@@ -1244,6 +1244,8 @@ test('v7.6 DocumentSession cachedPdf reuse: redactPdfBuffer reuses pre-extracted
       bytes: srcBytes,
       totalPages: 1,
       pageCount: 1,
+      scannedPagesCount: 0,
+      isTruncated: false,
       pageTexts: ['Secret email: ceo@cached-demo.io'],
       pageItems: [
         [
@@ -1363,4 +1365,134 @@ test('v8.3 real-world Vietnamese student roster: redacts names, student IDs, DOB
   assert.ok(analysis.activeVault.some((v) => v.category === 'ID'));
   assert.ok(analysis.activeVault.some((v) => v.category === 'PERSON'));
   assert.ok(analysis.activeVault.some((v) => v.category === 'ADDRESS'));
+});
+
+test('v8.4 real-world secrets, AMEX 15-digit, ALL-CAPS VN names, VN bank accounts, BHYT & license plates', () => {
+  const sample = [
+    'Anthropic key: sk-ant-api03-8kLp9mN2qR5tV8wX1yZ4aB7cD0eF3gH6',
+    'GitHub PAT: github_pat_11K9P4M7Q2W8X5R3V6_z9YpLm2Nq4Rt7Vx8Kb5Cd1Fg3Hj',
+    'Stripe webhook: whsec_9fK2mP7qR4tV8wX1yZ3bN6cM',
+    'DB_PASSWORD=X9#kLm29!qWz77pR',
+    'Signed URL: https://storage.example.io/report.pdf?sig=aB9cD8eF7gH6iJ5kL4mN3oP2',
+    'AMEX Corporate: 3714-496353-98431',
+    'AMEX Live: 3782-822463-10006',
+    'CHUYEN KHOAN: NGUYEN VAN AN | TRAN THI THU HA | QUARTERLY REPORT',
+    'Chuyển khoản Vietcombank 0011004567890 hoặc Techcombank 19036543210018',
+    'Thẻ BHYT: DN4010123456789 | Biển số: 30A-123.45 | CMND: 123456789',
+  ].join('\n');
+
+  const analysis = analyzeWithContextGuard(sample, { smartContextGuard: true });
+  assert.equal(analysis.leaksFound, 0);
+
+  for (const secret of [
+    'sk-ant-api03-8kLp9mN2qR5tV8wX1yZ4aB7cD0eF3gH6',
+    'github_pat_11K9P4M7Q2W8X5R3V6_z9YpLm2Nq4Rt7Vx8Kb5Cd1Fg3Hj',
+    'whsec_9fK2mP7qR4tV8wX1yZ3bN6cM',
+    'X9#kLm29!qWz77pR',
+    'aB9cD8eF7gH6iJ5kL4mN3oP2',
+    'NGUYEN VAN AN',
+    'TRAN THI THU HA',
+    '0011004567890',
+    '19036543210018',
+    'DN4010123456789',
+    '30A-123.45',
+    '123456789',
+  ]) {
+    assert.ok(!analysis.redactedText.includes(secret), `Real-world secret leaked: ${secret}`);
+  }
+  assert.ok(analysis.redactedText.includes('QUARTERLY REPORT'), 'English ALL-CAPS header must not false-positive');
+  assert.ok(analysis.redactedText.includes('3714-496353-98431'), 'Known sandbox AMEX test card stays intact in smart mode');
+  assert.ok(classifyDroppedFile({ name: 'bang-luong.xlsx' }) === 'xlsx');
+});
+
+test('v8.4 ocrPiiMatcher full Tier 1.5 engine: masks Vietnamese name, DOB & address on ID card OCR lines', () => {
+  const ocrLines = [
+    {
+      text: 'CĂN CƯỚC CÔNG DÂN',
+      bbox: { x0: 40, y0: 10, x1: 300, y1: 35 },
+      words: [{ text: 'CĂN', bbox: { x0: 40, y0: 10, x1: 90, y1: 35 } }],
+    },
+    {
+      text: 'Họ và tên: Nguyễn Thái An',
+      bbox: { x0: 40, y0: 50, x1: 320, y1: 75 },
+      words: [
+        { text: 'Họ', bbox: { x0: 40, y0: 50, x1: 60, y1: 75 } },
+        { text: 'và', bbox: { x0: 65, y0: 50, x1: 85, y1: 75 } },
+        { text: 'tên:', bbox: { x0: 90, y0: 50, x1: 120, y1: 75 } },
+        { text: 'Nguyễn', bbox: { x0: 130, y0: 50, x1: 190, y1: 75 } },
+        { text: 'Thái', bbox: { x0: 195, y0: 50, x1: 235, y1: 75 } },
+        { text: 'An', bbox: { x0: 240, y0: 50, x1: 270, y1: 75 } },
+      ],
+    },
+    {
+      text: 'Ngày sinh: 10/08/2006',
+      bbox: { x0: 40, y0: 90, x1: 250, y1: 115 },
+      words: [
+        { text: 'Ngày', bbox: { x0: 40, y0: 90, x1: 80, y1: 115 } },
+        { text: 'sinh:', bbox: { x0: 85, y0: 90, x1: 120, y1: 115 } },
+        { text: '10/08/2006', bbox: { x0: 128, y0: 90, x1: 225, y1: 115 } },
+      ],
+    },
+    {
+      text: 'Ngõ 6 Trần Hữu Dực, Phường Từ Liêm, Hà Nội',
+      bbox: { x0: 40, y0: 130, x1: 420, y1: 155 },
+      words: [],
+    },
+  ];
+
+  const matched = matchPiiBoxesFromOcrLines(ocrLines);
+  assert.ok(matched.boxes.length >= 3, `Expected >= 3 OCR boxes (name, DOB, address), got ${matched.boxes.length}`);
+  assert.ok(matched.matchedTokens.some((t) => t.startsWith('[PERSON_')));
+  assert.ok(matched.matchedTokens.some((t) => t.startsWith('[DOB_')));
+  assert.ok(matched.matchedTokens.some((t) => t.startsWith('[ADDRESS_')));
+});
+
+test('v8.4 native XLSX in-place OpenXML redaction: masks sharedStrings & numeric IDs, converts numeric cell to inlineStr, scrubs core.xml', async () => {
+  const { default: JSZip } = await import('jszip');
+  const { extractXlsxBufferToCsv, redactXlsxBuffer } = await import('../src/services/xlsxRedactor.ts');
+
+  const zip = new JSZip();
+  zip.file(
+    'xl/sharedStrings.xml',
+    '<?xml version="1.0" encoding="UTF-8"?><sst count="5" uniqueCount="5">' +
+      '<si><t>Mã SV</t></si>' +
+      '<si><t>Họ và tên</t></si>' +
+      '<si><t>Ngày sinh</t></si>' +
+      '<si><t>Nguyễn Thái An</t></si>' +
+      '<si><t>10/8/2006</t></si>' +
+      '</sst>'
+  );
+  zip.file(
+    'xl/worksheets/sheet1.xml',
+    '<?xml version="1.0" encoding="UTF-8"?><worksheet><sheetData>' +
+      '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c></row>' +
+      '<row r="2"><c r="A2"><v>24022761</v></c><c r="B2" t="s"><v>3</v></c><c r="C2" t="s"><v>4</v></c></row>' +
+      '</sheetData></worksheet>'
+  );
+  zip.file(
+    'docProps/core.xml',
+    '<?xml version="1.0" encoding="UTF-8"?><cp:coreProperties><dc:creator>Leaked Author</dc:creator></cp:coreProperties>'
+  );
+
+  const srcBuf = (await zip.generateAsync({ type: 'arraybuffer' })) as ArrayBuffer;
+  const extracted = await extractXlsxBufferToCsv(srcBuf);
+  assert.equal(extracted.sheetCount, 1);
+  assert.equal(extracted.rowCount, 2);
+  assert.ok(extracted.csvText.includes('Nguyễn Thái An'));
+  assert.ok(extracted.csvText.includes('24022761'));
+
+  const redacted = await redactXlsxBuffer(srcBuf, { smartContextGuard: true });
+  assert.equal(redacted.metadataStripped, true);
+  assert.equal(redacted.analysis.leaksFound, 0);
+
+  const outZip = await JSZip.loadAsync(redacted.bytes);
+  const outSs = await outZip.file('xl/sharedStrings.xml')!.async('string');
+  const outSheet = await outZip.file('xl/worksheets/sheet1.xml')!.async('string');
+  const outCore = await outZip.file('docProps/core.xml')!.async('string');
+
+  assert.ok(!outSs.includes('Nguyễn Thái An'), 'Student name must be redacted in sharedStrings.xml');
+  assert.ok(!outSs.includes('10/8/2006'), 'DOB must be redacted in sharedStrings.xml');
+  assert.ok(!outSheet.includes('24022761'), 'Numeric Student ID must be redacted in sheet1.xml');
+  assert.ok(outSheet.includes('t="inlineStr"'), 'Redacted numeric cell must be upgraded to t="inlineStr" for valid Excel XML');
+  assert.ok(!outCore.includes('Leaked Author'), 'Author metadata must be scrubbed from core.xml');
 });

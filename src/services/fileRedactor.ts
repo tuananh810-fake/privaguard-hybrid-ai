@@ -5,6 +5,7 @@ import type {
   PdfCachedSession,
   SharedPdfDocumentProxy,
   SharedPdfPageProxy,
+  XlsxCachedSession,
 } from './documentSession.ts';
 import {
   analyzeWithContextGuard,
@@ -544,11 +545,32 @@ export async function redactFileLocally(
     manualBoxes?: ManualPdfBox[];
     cachedPdf?: PdfCachedSession;
     cachedDocx?: DocxCachedSession;
+    cachedXlsx?: XlsxCachedSession;
   } = {}
 ): Promise<RedactedFileResult> {
   const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const ext = getFileExtension(file.name);
   const mime = (file.type || '').toLowerCase();
+
+  if (
+    ext === 'xlsx' ||
+    mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  ) {
+    const buffer = options.cachedXlsx?.arrayBuffer ?? (await file.arrayBuffer());
+    const { redactXlsxBuffer } = await import('./xlsxRedactor.ts');
+    const res = await redactXlsxBuffer(buffer, options);
+    const outMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const blob = new Blob([res.bytes.buffer as ArrayBuffer], { type: outMime });
+    return {
+      blob,
+      fileName: safeOutputName(file.name),
+      mimeType: outMime,
+      formatPreserved: true,
+      contextAnalysis: res.analysis,
+      metadataStripped: res.metadataStripped,
+      processingMs: Number(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - started).toFixed(1)),
+    };
+  }
 
   if (
     ext === 'docx' ||
@@ -651,6 +673,7 @@ export async function exportSanitizedDocumentAs(
     manualBoxes?: ManualPdfBox[];
     cachedPdf?: PdfCachedSession;
     cachedDocx?: DocxCachedSession;
+    cachedXlsx?: XlsxCachedSession;
   } = {}
 ): Promise<RedactedFileResult> {
   const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -721,7 +744,7 @@ export async function exportSanitizedDocumentAs(
 
   if (targetFormat === 'pdf') {
     const structuredKind: 'md' | 'csv' | 'json' | 'txt' =
-      origExt === 'csv'
+      origExt === 'csv' || origExt === 'xlsx'
         ? 'csv'
         : origExt === 'json'
           ? 'json'
@@ -764,15 +787,15 @@ export async function exportSanitizedDocumentAs(
     const outText = jsonRes.validJson
       ? jsonRes.redactedText
       : JSON.stringify(
-          {
-            exportedAt: new Date().toISOString(),
-            contextKind: analysis.contextKind,
-            maskedCount: analysis.activeVault.length,
-            safeText: analysis.redactedText,
-          },
-          null,
-          2
-        );
+        {
+          exportedAt: new Date().toISOString(),
+          contextKind: analysis.contextKind,
+          maskedCount: analysis.activeVault.length,
+          safeText: analysis.redactedText,
+        },
+        null,
+        2
+      );
     const mimeType = 'application/json;charset=utf-8';
     return {
       blob: new Blob([outText], { type: mimeType }),

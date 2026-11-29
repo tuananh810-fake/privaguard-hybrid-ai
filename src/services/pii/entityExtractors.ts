@@ -160,13 +160,130 @@ const VN_NON_PERSON_PHRASES = new Set([
 const VN_TITLE_SEQUENCE_REGEX =
   /(?<![\p{L}\d])(\p{Lu}\p{Ll}{1,8}(?:[ \t]+\p{Lu}\p{Ll}{1,8}){1,4})(?![\p{L}\d])/gu;
 
+const VN_ALLCAPS_SEQUENCE_REGEX =
+  /(?<![\p{L}\d])(\p{Lu}{2,8}(?:[ \t]+\p{Lu}{2,8}){1,4})(?![\p{L}\d])/gu;
+
+const VN_UNACCENTED_SURNAMES = new Set([
+  'nguyen',
+  'tran',
+  'le',
+  'pham',
+  'hoang',
+  'huynh',
+  'phan',
+  'vu',
+  'vo',
+  'dang',
+  'bui',
+  'do',
+  'ngo',
+  'duong',
+  'dao',
+  'dinh',
+  'doan',
+  'luu',
+  'truong',
+  'trinh',
+  'phung',
+  'vuong',
+  'luong',
+  'ta',
+  'dam',
+  'kieu',
+  'quach',
+  'trieu',
+  'tong',
+]);
+
+const VN_UNACCENTED_NAME_PARTS = new Set([
+  'van',
+  'thi',
+  'minh',
+  'hoang',
+  'quoc',
+  'duy',
+  'anh',
+  'duc',
+  'thu',
+  'ngoc',
+  'thanh',
+  'quang',
+  'tuan',
+  'hai',
+  'hong',
+  'gia',
+  'bao',
+  'khanh',
+  'phuong',
+  'thao',
+  'linh',
+  'huu',
+  'cong',
+  'xuan',
+  'dinh',
+  'trung',
+  'viet',
+  'nam',
+  'huy',
+  'dat',
+  'son',
+  'long',
+  'tung',
+  'khoa',
+  'tien',
+  'manh',
+  'trong',
+  'thai',
+  'ngan',
+  'trang',
+  'huong',
+  'lan',
+  'mai',
+  'vy',
+  'nhi',
+  'my',
+  'phuc',
+  'loc',
+  'an',
+  'binh',
+  'chau',
+  'dung',
+  'ha',
+  'hien',
+  'hieu',
+  'hoa',
+  'hung',
+  'kha',
+  'kien',
+  'lam',
+  'nhat',
+  'phong',
+  'quan',
+  'quynh',
+  'sang',
+  'tam',
+  'tan',
+  'thang',
+  'thien',
+  'thinh',
+  'thuy',
+  'toan',
+  'tram',
+  'truc',
+  'tu',
+  'uyen',
+  'vinh',
+  'yen',
+]);
+
 const VIET_DIACRITIC_REGEX =
   /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴĐ]/;
 
 /**
  * High-precision zero-latency detector for Vietnamese full names in tables, rosters,
- * contracts, and documents (e.g. "Nguyễn Thái An", "Đặng Thị Hoàng Ngân", "Phí Dương Đạt"),
- * with strict anti-false-positive guards for streets ("Ngõ 6 Trần Hữu Dực") and courses ("Tư tưởng Hồ Chí Minh").
+ * contracts, invoices, and bank statements — supporting both Title Case ("Nguyễn Thái An")
+ * and ALL-CAPS accented/unaccented ("NGUYỄN VĂN AN", "TRAN THI THU HA"),
+ * with strict anti-false-positive guards for streets and course titles.
  */
 export function extractVietnamesePersonNames(rawText: string): string[] {
   if (!rawText || rawText.length < 5) return [];
@@ -202,6 +319,40 @@ export function extractVietnamesePersonNames(rawText: string): string[] {
       found.push(candidate);
     }
   }
+
+  // Pass 2: ALL-CAPS Vietnamese names on bank statements, invoices, boarding passes, and HR tables
+  VN_ALLCAPS_SEQUENCE_REGEX.lastIndex = 0;
+  while ((m = VN_ALLCAPS_SEQUENCE_REGEX.exec(rawText)) !== null) {
+    const candidate = m[1].trim();
+    const words = candidate.split(/[ \t]+/);
+    if (words.length < 3 || words.length > 5) continue;
+
+    const lowerFull = candidate.toLowerCase();
+    if (VN_NON_PERSON_PHRASES.has(lowerFull) || NON_PERSON_LABEL_VALUES.has(lowerFull)) continue;
+
+    const firstLower = words[0].toLowerCase();
+    const hasDiacritics = VIET_DIACRITIC_REGEX.test(candidate);
+    const matchesAccentedSurname =
+      VN_STRONG_SURNAMES.has(firstLower) || VN_AMBIGUOUS_SURNAMES.has(firstLower);
+    const matchesUnaccentedSurname = !hasDiacritics && VN_UNACCENTED_SURNAMES.has(firstLower);
+
+    if (!matchesAccentedSurname && !matchesUnaccentedSurname) continue;
+    if (matchesUnaccentedSurname) {
+      // Require at least 2 known Vietnamese middle/given syllables so English uppercase headers never trigger
+      const restWords = words.slice(1).map((w) => w.toLowerCase());
+      const vnSyllableHits = restWords.filter((w) => VN_UNACCENTED_NAME_PARTS.has(w)).length;
+      if (vnSyllableHits < 2) continue;
+    }
+
+    const before = rawText.slice(Math.max(0, m.index - 32), m.index);
+    if (VN_PLACE_OR_COURSE_PREFIX_REGEX.test(before)) continue;
+
+    if (!seen.has(lowerFull)) {
+      seen.add(lowerFull);
+      found.push(candidate);
+    }
+  }
+
   return found;
 }
 
@@ -209,14 +360,22 @@ const ROSTER_ID_CONTEXT_REGEX =
   /\b(?:mã\s*sv|mssv|msv|mã\s+sinh\s+viên|danh\s+sách\s+lớp|danh\s+sách\s+sinh\s+viên|mã\s*nv|mnv|mã\s+nhân\s+viên|danh\s+sách\s+nhân\s+viên|student\s*id|employee\s*id|class\s+roster|họ\s+và\s+tên)\b/iu;
 
 const LABELED_INSTITUTIONAL_ID_REGEX =
-  /(?:^|[\n|;,(\s])(?:mã\s*sv|mssv|msv|mã\s+sinh\s+viên|mã\s*nv|mnv|mã\s+nhân\s+viên|mã\s*bn|mã\s+bệnh\s+nhân|mã\s+số\s+thuế|mst|hộ\s+chiếu|passport|bhyt|bhxh|số\s+tài\s+khoản|stk|student\s*id|employee\s*id|tax\s*id|account\s*no\.?)\s*[:：#-]?\s*([A-Z0-9][A-Z0-9\-]{5,18})/giu;
+  /(?:^|[\n|;,(\s])(?:mã\s*sv|mssv|msv|mã\s+sinh\s+viên|mã\s*nv|mnv|mã\s+nhân\s+viên|mã\s*bn|mã\s+bệnh\s+nhân|mã\s+số\s+thuế|mst|cmnd|hộ\s+chiếu|passport|bhyt|bhxh|số\s+tài\s+khoản|stk|biển\s+số(?:\s+xe)?|student\s*id|employee\s*id|tax\s*id|account\s*no\.?)\s*[:：#-]?\s*([A-Z0-9][A-Z0-9\-.]{5,18})/giu;
+
+const VN_BANK_ACCOUNT_REGEX =
+  /(?:vietcombank|vcb|techcombank|tcb|mbbank|mb\s*bank|bidv|vietinbank|vpbank|acb|tpbank|sacombank|agribank|shb|vib|ocb|msb|hdbank|seabank|eximbank)[^\n\d]{0,18}(\d{8,16})(?!\d)/giu;
+
+const VN_BHYT_REGEX =
+  /\b(?:DN|HX|CH|NN|TK|HC|XK|CA|QN|CY|XN|MS|CC|CK|CB|KC|HD|TE|BT|HN|DT|DK|XD|TS|TC|TQ|TA|TY|HG|LS|CN|HS|SV|GB|GD|PV)\d{13}\b/g;
+
+const VN_LICENSE_PLATE_REGEX = /\b(?:1[1-9]|[2-9]\d)[A-Z]\d?[-\s]\d{3}\.\d{2}\b/g;
 
 const ROSTER_NUMERIC_ID_REGEX = /(?<!\d)(?:1[89]|2[0-9])\d{6,8}(?!\d)/g;
 const ROSTER_ALPHANUM_ID_REGEX = /\b(?:[A-Z]{1,3}\d{2}[A-Z]{2,5}\d{3,4}|(?:SV|NV|HS|BN|KH)[-]?\d{5,9})\b/g;
 
 /**
- * Detects institutional IDs (Student IDs like 24022761 / B21DCCN123, Employee IDs,
- * Tax IDs, Passport, BHYT, Bank Account numbers) in both labeled forms and roster tables.
+ * Detects institutional & administrative IDs (Student IDs, Employee IDs, VN Bank Accounts,
+ * BHYT 15-char cards, VN license plates, Tax IDs, CMND 9-digit, Passports) in labeled & tabular forms.
  */
 export function extractContextualIds(rawText: string): string[] {
   if (!rawText || rawText.length < 6) return [];
@@ -224,9 +383,9 @@ export function extractContextualIds(rawText: string): string[] {
   const seen = new Set<string>();
 
   const add = (val: string) => {
-    const clean = val.trim();
+    const clean = val.trim().replace(/[.,;:\s]+$/, '');
     if (clean.length < 6 || clean.length > 20) return;
-    if (!/\d{4,}/.test(clean)) return;
+    if (clean.replace(/\D/g, '').length < 4) return;
     if (/^(?:192|172|127|255|10)\./.test(clean)) return;
     const key = clean.toLowerCase();
     if (!seen.has(key)) {
@@ -239,6 +398,21 @@ export function extractContextualIds(rawText: string): string[] {
   let m: RegExpExecArray | null;
   while ((m = LABELED_INSTITUTIONAL_ID_REGEX.exec(rawText)) !== null) {
     if (m[1]) add(m[1]);
+  }
+
+  VN_BANK_ACCOUNT_REGEX.lastIndex = 0;
+  while ((m = VN_BANK_ACCOUNT_REGEX.exec(rawText)) !== null) {
+    if (m[1]) add(m[1]);
+  }
+
+  VN_BHYT_REGEX.lastIndex = 0;
+  while ((m = VN_BHYT_REGEX.exec(rawText)) !== null) {
+    add(m[0]);
+  }
+
+  VN_LICENSE_PLATE_REGEX.lastIndex = 0;
+  while ((m = VN_LICENSE_PLATE_REGEX.exec(rawText)) !== null) {
+    add(m[0]);
   }
 
   if (ROSTER_ID_CONTEXT_REGEX.test(rawText)) {

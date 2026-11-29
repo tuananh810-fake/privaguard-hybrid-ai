@@ -76,7 +76,7 @@ const BENIGN_PLACEHOLDER_NAMES = new Set([
 ]);
 
 const PLACEHOLDER_SECRET_STEM =
-  /(?:example|sample|dummy|mock|fake|placeholder|your[_-]|replace[_-]?me|changeme|test[_-]?key|demo[_-]?key|12345678|abcdef12|00000000|xxxxxxxx)/i;
+  /(?:example|sample|dummy|mock|fake|placeholder|your[_-]|replace[_-]?me|changeme|password123|secret123|testpass|mysecret|test[_-]?key|demo[_-]?key|12345678|abcdef12|00000000|xxxxxxxx)/i;
 
 const EXPLICIT_TEST_SECRET_PREFIX = /^(?:sk_test_|pk_test_|sk-test-)/i;
 

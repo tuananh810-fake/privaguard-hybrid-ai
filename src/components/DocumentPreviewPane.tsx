@@ -124,7 +124,14 @@ export const DocumentPreviewPane: React.FC<DocumentPreviewPaneProps> = ({
     ) {
       return 'docx' as const;
     }
-    if (ext === 'csv' || mime === 'text/csv') return 'csv' as const;
+    if (
+      ext === 'csv' ||
+      ext === 'xlsx' ||
+      mime === 'text/csv' ||
+      mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    ) {
+      return 'csv' as const;
+    }
     if (ext === 'json' || mime === 'application/json') return 'json' as const;
     if (ext === 'md' || ext === 'markdown') return 'md' as const;
     return 'text' as const;

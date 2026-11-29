@@ -21,8 +21,8 @@ let docEnginesPrefetched = false;
 function prefetchDocumentEngines(): void {
   if (docEnginesPrefetched) return;
   docEnginesPrefetched = true;
-  void import('../services/documentSession').catch(() => {});
-  void import('./DocumentPreviewPane').catch(() => {});
+  void import('../services/documentSession').catch(() => { });
+  void import('./DocumentPreviewPane').catch(() => { });
 }
 
 export type SourceTabKey = 'preview' | 'text';
@@ -179,7 +179,7 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
           name="attachDocFile"
           ref={textFileRef}
           type="file"
-          accept=".pdf,.docx,.txt,.md,.log,.json,.env,.csv"
+          accept=".pdf,.docx,.xlsx,.txt,.md,.log,.json,.env,.csv"
           onChange={onTextFileUpload}
           className="hidden"
         />
@@ -198,7 +198,7 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
           <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-[var(--n-accent)] bg-[var(--n-bg)]/95 p-6 text-center">
             <Upload className="mb-2.5 h-6 w-6 text-[var(--n-accent)]" />
             <p className="text-[14.5px] font-medium text-[var(--n-text)]">
-              Drop PDF, Word, CSV, text, or image — stays 100% on this device
+              Drop PDF, Word, Excel (.xlsx), CSV, text, or image — stays 100% on this device
             </p>
             <p className="mt-1 text-[12.5px] text-[var(--n-muted)]">
               Instant local protection with zero server upload
@@ -302,11 +302,10 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
               <button
                 type="button"
                 onClick={() => onSourceTabChange('preview')}
-                className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-medium transition ${
-                  sourceTab === 'preview'
-                    ? 'bg-[var(--n-surface)] text-[var(--n-text)]'
-                    : 'text-[var(--n-muted)] hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]'
-                }`}
+                className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-medium transition ${sourceTab === 'preview'
+                  ? 'bg-[var(--n-surface)] text-[var(--n-text)]'
+                  : 'text-[var(--n-muted)] hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]'
+                  }`}
               >
                 <FileText className="h-3.5 w-3.5 text-[var(--n-accent)]" />
                 Original{originalFileExt ? ` (.${originalFileExt})` : ''}
@@ -314,11 +313,10 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
               <button
                 type="button"
                 onClick={() => onSourceTabChange('text')}
-                className={`min-h-[28px] rounded-md px-2.5 py-1 text-[12.5px] font-medium transition ${
-                  sourceTab === 'text'
-                    ? 'bg-[var(--n-surface)] text-[var(--n-text)]'
-                    : 'text-[var(--n-muted)] hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]'
-                }`}
+                className={`min-h-[28px] rounded-md px-2.5 py-1 text-[12.5px] font-medium transition ${sourceTab === 'text'
+                  ? 'bg-[var(--n-surface)] text-[var(--n-text)]'
+                  : 'text-[var(--n-muted)] hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]'
+                  }`}
               >
                 Extracted text
               </button>
@@ -421,7 +419,7 @@ export const DocumentInputPanel: React.FC<DocumentInputPanelProps> = memo(
                       Drop a file or paste text to protect
                     </p>
                     <p className="mt-1 text-[12px] text-[var(--n-muted)]">
-                      PDF, Word (.docx), CSV, JSON, Markdown, or images — 100% local in RAM
+                      PDF, Word (.docx), Excel (.xlsx), CSV, JSON, Markdown, or images — 100% local in RAM
                     </p>
                     <button
                       type="button"

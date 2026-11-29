@@ -1,5 +1,6 @@
 import React, { lazy, memo, Suspense, useCallback, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import type {
   AnalysisTask,
+  AttachedImage,
   FollowUpMessage,
   HybridResponse,
   PartialStructuredAudit,
@@ -52,6 +54,9 @@ export interface AnalysisOutputPanelProps {
   rawText: string;
   originalFile: File | null;
   documentSession: DocumentSession | null;
+  attachedImage: AttachedImage | null;
+  imageMaskCount: number;
+  onOpenImageRedactor: () => void;
   redaction: RedactionResult;
   leakCheck: number;
   ignoredValues: string[];
@@ -100,6 +105,9 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
     rawText,
     originalFile,
     documentSession,
+    attachedImage,
+    imageMaskCount,
+    onOpenImageRedactor,
     redaction,
     leakCheck,
     ignoredValues,
@@ -180,9 +188,11 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
               ? 'Original PDF layout · solid redaction bars · 0 hidden text'
               : ext === 'docx'
                 ? 'Original Word layout · shaded tokens · metadata scrubbed'
-                : ext === 'csv'
-                  ? 'Original CSV table · RFC-4180 cell-safe redaction'
-                  : `Format-preserved safe-${originalFileName}`,
+                : ext === 'xlsx'
+                  ? 'Original Excel workbook · cells redacted · metadata scrubbed'
+                  : ext === 'csv'
+                    ? 'Original CSV table · RFC-4180 cell-safe redaction'
+                    : `Format-preserved safe-${originalFileName}`,
           highlight: true,
         });
       }
@@ -207,6 +217,12 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
 
     const hasContent = Boolean(rawText.trim() || originalFile);
     const canExport = Boolean(hasContent && !isHistoricalView);
+    const isScannedPdfUnmasked = Boolean(
+      documentSession?.pdf &&
+        documentSession.pdf.scannedPagesCount === documentSession.pdf.pageCount &&
+        documentSession.pdf.pageCount > 0 &&
+        manualPdfBoxes.length === 0
+    );
 
     return (
       <section className="flex min-h-[520px] min-w-0 flex-col bg-[var(--n-bg)] px-5 py-4 sm:px-7 lg:h-full lg:min-h-0 lg:overflow-hidden lg:px-7">
@@ -216,12 +232,18 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
             <h2 className="text-[20px] font-bold tracking-tight text-[var(--n-text)]">
               Safe Output
             </h2>
-            {hasContent && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--n-accent-border)] bg-[var(--n-accent-soft)] px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[var(--n-accent)]">
-                <CheckCircle2 className="h-3 w-3" />
-                {totalProtected} hidden · {leakCheck === 0 ? '0 leaks' : `${leakCheck} left`}
-              </span>
-            )}
+            {hasContent &&
+              (isScannedPdfUnmasked ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--n-warn-border)] bg-[var(--n-warn-soft)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--n-warn)]">
+                  <AlertTriangle className="h-3 w-3" />
+                  Scanned PDF · use Cover area
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--n-accent-border)] bg-[var(--n-accent-soft)] px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[var(--n-accent)]">
+                  <CheckCircle2 className="h-3 w-3" />
+                  {totalProtected} hidden · {leakCheck === 0 ? '0 leaks' : `${leakCheck} left`}
+                </span>
+              ))}
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
@@ -355,6 +377,9 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
             rawText={rawText}
             originalFile={originalFile}
             documentSession={documentSession}
+            attachedImage={attachedImage}
+            imageMaskCount={imageMaskCount}
+            onOpenImageRedactor={onOpenImageRedactor}
             redaction={redaction}
             ignoredValues={ignoredValues}
             manualPdfBoxes={manualPdfBoxes}

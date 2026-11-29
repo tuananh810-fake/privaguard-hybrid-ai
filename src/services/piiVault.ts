@@ -82,16 +82,17 @@ const IPV4_REGEX = new RegExp(
 );
 
 const PII_RULES: PatternRule[] = [
-  // PEM Private Keys, DB connection URIs, JWTs, API keys, tokens, secrets
+  // PEM Private Keys, DB connection URIs, JWTs, API keys, cloud/webhook/bot tokens, Basic Auth, .env/URL secrets
   {
     category: 'SECRET',
     regex:
-      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:\b(?:postgres|postgresql|mongodb(?:\+srv)?|mysql|redis):\/\/[^\s'"`<>]+)|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|\b(?:AIza[0-9A-Za-z\-_]{20,}|sk-(?:proj-|live-|test-)?[A-Za-z0-9\-_]{16,}|(?:sk|pk)_(?:live|test)_[A-Za-z0-9]{16,}|gh[pou]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|Bearer\s+[A-Za-z0-9\-._~+/]+=*|AKIA[0-9A-Z]{16})\b/g,
+      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:\b(?:postgres|postgresql|mongodb(?:\+srv)?|mysql|redis):\/\/[^\s'"`<>]+)|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|\b(?:AIza[0-9A-Za-z\-_]{20,}|sk-ant-[A-Za-z0-9\-_]{20,}|sk-(?:proj-|live-|test-)?[A-Za-z0-9\-_]{16,}|(?:sk|pk)_(?:live|test)_[A-Za-z0-9]{16,}|gh[pou]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,}|whsec_[A-Za-z0-9]{20,}|SG\.[A-Za-z0-9\-_]{16,}\.[A-Za-z0-9\-_]{16,}|hf_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|Bearer\s+[A-Za-z0-9\-._~+/]+=*|Basic\s+[A-Za-z0-9+/]{12,}={0,2}|AKIA[0-9A-Z]{16}|\d{8,10}:AA[A-Za-z0-9_-]{30,})\b|(?<=[?&](?:token|api_key|apikey|access_token|sig|signature|secret)=)[A-Za-z0-9\-._~%+/]{12,}|(?<=["']?(?:PASSWORD|DB_PASS|DB_PASSWORD|SECRET_KEY|CLIENT_SECRET|AWS_SECRET_ACCESS_KEY|SUPABASE_SERVICE_ROLE_KEY|PRIVATE_KEY|ACCESS_TOKEN|AUTH_TOKEN)["']?\s*[:=]\s*["']?)[A-Za-z0-9!@#$%^&*+=._~/-]{8,128}/g,
   },
-  // Credit cards / IBANs
+  // Credit cards (16-digit PAN, 15-digit AMEX) & IBANs
   {
     category: 'CARD',
-    regex: /\b(?:\d{4}[-\s]?){3}\d{4}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,26}\b/g,
+    regex:
+      /\b(?:\d{4}[-\s]?){3}\d{4}\b|\b3[47]\d{2}[-\s]?\d{6}[-\s]?\d{5}\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,26}\b/g,
   },
   // SSN / National ID / Patient ID / Vietnam 12-digit CCCD
   {
