@@ -303,12 +303,24 @@ export function extractVietnamesePersonNames(rawText: string): string[] {
     const firstLower = words[0].toLowerCase();
     const isStrong = VN_STRONG_SURNAMES.has(firstLower);
     const isAmbiguous = !isStrong && VN_AMBIGUOUS_SURNAMES.has(firstLower);
-    if (!isStrong && !isAmbiguous) continue;
+    const hasDiacritics = VIET_DIACRITIC_REGEX.test(candidate);
+    const isUnaccentedTitle = !hasDiacritics && !isStrong && !isAmbiguous && VN_UNACCENTED_SURNAMES.has(firstLower);
+
+    if (!isStrong && !isAmbiguous && !isUnaccentedTitle) continue;
 
     // Require >= 3 words for ambiguous surnames (Hà, Hồ, Lý, Cao, Mai, Thái, Lâm, ...)
     if (isAmbiguous && words.length < 3) continue;
-    // Require Vietnamese diacritics OR >= 3 words so generic 2-word English phrases never false-positive
-    if (!VIET_DIACRITIC_REGEX.test(candidate) && words.length < 3) continue;
+    // Require Vietnamese diacritics OR >= 3 words with >= 2 known Vietnamese syllables so English prose never false-positives
+    if (isUnaccentedTitle) {
+      if (words.length < 3) continue;
+      const vnSyllableHits = words
+        .slice(1)
+        .map((w) => w.toLowerCase())
+        .filter((w) => VN_UNACCENTED_NAME_PARTS.has(w)).length;
+      if (vnSyllableHits < 2) continue;
+    } else if (!hasDiacritics && words.length < 3) {
+      continue;
+    }
 
     // Skip street names, places, institutions, and course titles (e.g. "Ngõ 6 Trần Hữu Dực", "Tư tưởng Hồ Chí Minh")
     const before = rawText.slice(Math.max(0, m.index - 32), m.index);
@@ -373,6 +385,11 @@ const VN_LICENSE_PLATE_REGEX = /\b(?:1[1-9]|[2-9]\d)[A-Z]\d?[-\s]\d{3}\.\d{2}\b/
 const ROSTER_NUMERIC_ID_REGEX = /(?<!\d)(?:1[89]|2[0-9])\d{6,8}(?!\d)/g;
 const ROSTER_ALPHANUM_ID_REGEX = /\b(?:[A-Z]{1,3}\d{2}[A-Z]{2,5}\d{3,4}|(?:SV|NV|HS|BN|KH)[-]?\d{5,9})\b/g;
 
+const FINANCIAL_LINE_PREFIX_REGEX =
+  /(?:lương|mức\s+lương|học\s+phí|tổng(?:\s+tiền|\s+cộng)?|tiền|giá|doanh\s+thu|chi\s+phí|số\s+dư|thanh\s+toán|salary|tuition|amount|total|price|balance|fee|cost|budget)\s*[:：\-]?\s*$/i;
+const FINANCIAL_SUFFIX_REGEX = /^\s*(?:vnđ|vnd|đ\b|usd|eur|\$|%|triệu|tỷ|nghìn|k\b)/i;
+const COMPACT_YYYYMMDD_REGEX = /^(?:19\d\d|20[0-3]\d)(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/;
+
 /**
  * Detects institutional & administrative IDs (Student IDs, Employee IDs, VN Bank Accounts,
  * BHYT 15-char cards, VN license plates, Tax IDs, CMND 9-digit, Passports) in labeled & tabular forms.
@@ -418,7 +435,13 @@ export function extractContextualIds(rawText: string): string[] {
   if (ROSTER_ID_CONTEXT_REGEX.test(rawText)) {
     ROSTER_NUMERIC_ID_REGEX.lastIndex = 0;
     while ((m = ROSTER_NUMERIC_ID_REGEX.exec(rawText)) !== null) {
-      add(m[0]);
+      const val = m[0];
+      // Guard against misclassifying YYYYMMDD timestamps or currency/tuition/salary amounts as Student/Employee IDs
+      const lineBefore = rawText.slice(Math.max(0, m.index - 32), m.index).split(/\r?\n/).pop() || '';
+      const after = rawText.slice(m.index + val.length, m.index + val.length + 14);
+      if (FINANCIAL_LINE_PREFIX_REGEX.test(lineBefore) || FINANCIAL_SUFFIX_REGEX.test(after)) continue;
+      if (COMPACT_YYYYMMDD_REGEX.test(val) && !/(?:mã\s*sv|mssv|msv|mã\s*nv|id)/i.test(lineBefore)) continue;
+      add(val);
     }
     ROSTER_ALPHANUM_ID_REGEX.lastIndex = 0;
     while ((m = ROSTER_ALPHANUM_ID_REGEX.exec(rawText)) !== null) {
@@ -435,12 +458,16 @@ const DOB_CONTEXT_REGEX =
 const LABELED_DOB_REGEX =
   /(?:ngày\s+sinh|năm\s+sinh|sinh\s+ngày|date\s+of\s+birth|birth\s*date|dob)\s*[:：]?\s*(\d{1,2}[\/\-.]\d{1,2}[\/\-.](?:19[3-9]\d|20[0-2]\d)|(?:19[3-9]\d|20[0-2]\d)[\/\-]\d{1,2}[\/\-]\d{1,2})/giu;
 
+// Unlabeled roster DOB sweep is bounded to years 1935-2019 so modern contract/deadline/exam dates (2020-2029) are preserved!
 const ROSTER_DOB_REGEX =
-  /(?<!\d)(?:0?[1-9]|[12]\d|3[01])[\/\-](?:0?[1-9]|1[0-2])[\/\-](?:19[3-9]\d|20[0-2]\d)(?!\d)/g;
+  /(?<!\d)(?:0?[1-9]|[12]\d|3[01])[\/\-](?:0?[1-9]|1[0-2])[\/\-](?:19[3-9]\d|20[01]\d)(?!\d)/g;
+
+const NON_DOB_DATE_PREFIX_REGEX =
+  /(?:ngày\s+(?:ký|lập|cấp|tạo|nhập\s+học|khám|xuất|hết\s+hạn|hiệu\s+lực|thanh\s+toán)|hiệu\s+lực|hết\s+hạn|hạn\s+nộp|kỳ\s+thi|học\s+kỳ|effective|signed|expir\w*|due|deadline|issued|created|updated|invoice\s+date|order\s+date)\s*[:：\-]?\s*$/iu;
 
 /**
  * Detects personal Dates of Birth (e.g. "10/8/2006", "28/10/2006", "1998-04-15")
- * in labeled forms and tabular student/employee/patient rosters.
+ * in labeled forms and tabular student/employee/patient rosters while preserving contract/deadline dates.
  */
 export function extractDatesOfBirth(rawText: string): string[] {
   if (!rawText || rawText.length < 8) return [];
@@ -464,6 +491,8 @@ export function extractDatesOfBirth(rawText: string): string[] {
   if (DOB_CONTEXT_REGEX.test(rawText)) {
     ROSTER_DOB_REGEX.lastIndex = 0;
     while ((m = ROSTER_DOB_REGEX.exec(rawText)) !== null) {
+      const lineBefore = rawText.slice(Math.max(0, m.index - 36), m.index).split(/\r?\n/).pop() || '';
+      if (NON_DOB_DATE_PREFIX_REGEX.test(lineBefore)) continue;
       add(m[0]);
     }
   }
@@ -535,5 +564,136 @@ export function extractPrivateOrganizations(rawText: string): string[] {
       found.push(clean);
     }
   }
+  return found;
+}
+
+const STRICT_CONFIDENTIAL_AMOUNT_REGEX =
+  /(?:mức\s+lương|lương\s+(?:tháng|cơ\s+bản|net|gross|thực\s+nhận)|giá\s+chào\s+thầu|giá\s+trị\s+hợp\s+đồng|chiết\s+khấu\s+riêng|biên\s+lợi\s+nhuận|base\s+salary|annual\s+salary|compensation|bid\s+price|deal\s+value|wire\s+amount|payout\s+amount)\s*[:：\-]?\s*([\$€£]?\s*\d[\d.,\s]{1,18}(?:\s*(?:vnđ|vnd|đ|usd|eur|gbp|triệu|tỷ|nghìn|million|billion|k|m|%))?)/giu;
+
+/**
+ * Strict-profile extractor for explicitly labeled commercial/compensation amounts
+ * (e.g. "Mức lương: 45.000.000 VNĐ", "Giá chào thầu: 14,8 tỷ VNĐ", "Base salary: $185,000").
+ * Only activated in 'strict' profile so Standard keeps figures intact for AI financial analysis.
+ */
+export function extractConfidentialAmounts(rawText: string): string[] {
+  if (!rawText || rawText.length < 10) return [];
+  const found: string[] = [];
+  const seen = new Set<string>();
+  STRICT_CONFIDENTIAL_AMOUNT_REGEX.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = STRICT_CONFIDENTIAL_AMOUNT_REGEX.exec(rawText)) !== null) {
+    const clean = (m[1] || '').trim().replace(/[,;.\s]+$/, '');
+    if (clean.length < 2 || !/\d/.test(clean)) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      found.push(clean);
+    }
+  }
+  return found;
+}
+
+function stripVietnameseDiacritics(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+}
+
+function escapeAliasRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const HONORIFIC_PREFIX_PATTERN =
+  '(?:anh|chị|ông|bà|em|bạn|thầy|cô|đ\\/c|sinh\\s+viên|nhân\\s+viên|khách\\s+hàng|bệnh\\s+nhân|mr\\.?|ms\\.?|mrs\\.?|dr\\.?|prof\\.?)';
+
+/**
+ * Coreference / Alias Propagation (< 0.2 ms):
+ * Given already-detected full person names (e.g. "Nguyễn Tuấn Anh", "Sarah Jenkins"),
+ * finds short-name mentions after honorifics ("anh Tuấn Anh", "Ms. Jenkins", "S. Jenkins")
+ * and derived @handles ("@tuananh98", "@sarah.jenkins") in the same document to prevent linkage leaks.
+ */
+export function extractPersonAliases(
+  rawText: string,
+  fullPersonNames: string[]
+): Array<{ alias: string; parent: string }> {
+  if (!rawText || fullPersonNames.length === 0) return [];
+  const found: Array<{ alias: string; parent: string }> = [];
+  const seen = new Set<string>(fullPersonNames.map((n) => n.trim().toLowerCase()));
+
+  const add = (alias: string, parent: string) => {
+    const clean = alias.trim();
+    if (clean.length < 4 || clean.length > 50) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    found.push({ alias: clean, parent });
+  };
+
+  const handles: string[] = [];
+  const handleRgx = /@[A-Za-z0-9._-]{4,36}\b/g;
+  let hm: RegExpExecArray | null;
+  while ((hm = handleRgx.exec(rawText)) !== null) {
+    handles.push(hm[0]);
+  }
+
+  for (const full of fullPersonNames) {
+    const trimmed = full.trim();
+    const words = trimmed.split(/\s+/);
+    if (words.length < 2) continue;
+
+    // 1. Vietnamese 3+ word full name -> 2-word given name after honorific ("anh Tuấn Anh")
+    if (words.length >= 3) {
+      const shortGiven = words.slice(-2).join(' ');
+      if (shortGiven.length >= 5) {
+        const rgx = new RegExp(
+          `(?<![\\p{L}\\d])${HONORIFIC_PREFIX_PATTERN}\\s+(${escapeAliasRegExp(shortGiven)})(?![\\p{L}\\d])`,
+          'giu'
+        );
+        let m: RegExpExecArray | null;
+        while ((m = rgx.exec(rawText)) !== null) {
+          if (m[1]) add(m[1], trimmed);
+        }
+      }
+    }
+
+    // 2. Western/general surname after honorific or initial ("Ms. Jenkins", "S. Jenkins")
+    const lastWord = words[words.length - 1];
+    const firstInitial = words[0]?.[0];
+    if (lastWord.length >= 4 && !VN_STRONG_SURNAMES.has(lastWord.toLowerCase())) {
+      const surnameRgx = new RegExp(
+        `(?<![\\p{L}\\d])(?:mr\\.?|ms\\.?|mrs\\.?|dr\\.?|prof\\.?|${escapeAliasRegExp(firstInitial)}\\.)\\s+(${escapeAliasRegExp(lastWord)})(?![\\p{L}\\d])`,
+        'giu'
+      );
+      let sm: RegExpExecArray | null;
+      while ((sm = surnameRgx.exec(rawText)) !== null) {
+        if (sm[1]) add(sm[1], trimmed);
+      }
+    }
+
+    // 3. Derived @handles ("@tuananh98", "@tuananh_nguyen", "@sarah.jenkins")
+    if (handles.length > 0) {
+      const normWords = words.map((w) => stripVietnameseDiacritics(w).replace(/[^a-z]/g, '')).filter(Boolean);
+      const givenStem = normWords.length >= 3 ? normWords.slice(-2).join('') : normWords.join('');
+      const fullStem = normWords.join('');
+      const firstLast = normWords.length >= 2 ? `${normWords[0]}${normWords[normWords.length - 1]}` : '';
+      const initialLast = normWords.length >= 2 ? `${normWords[0][0]}${normWords[normWords.length - 1]}` : '';
+
+      for (const handle of handles) {
+        const lettersOnly = handle.slice(1).toLowerCase().replace(/[^a-z]/g, '');
+        if (lettersOnly.length < 5) continue;
+        if (
+          (givenStem.length >= 6 && lettersOnly.includes(givenStem)) ||
+          (fullStem.length >= 7 && lettersOnly.includes(fullStem)) ||
+          (firstLast.length >= 7 && lettersOnly.includes(firstLast)) ||
+          (initialLast.length >= 6 && lettersOnly === initialLast)
+        ) {
+          add(handle, trimmed);
+        }
+      }
+    }
+  }
+
   return found;
 }

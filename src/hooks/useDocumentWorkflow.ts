@@ -8,7 +8,13 @@ import {
   TaggedSensitiveTerm,
   verifyZeroLeak,
 } from '../services/piiVault';
-import { analyzeWithContextGuard, contextAnalysisToRedaction } from '../services/sensitivityEngine';
+import {
+  analyzeWithContextGuard,
+  contextAnalysisToRedaction,
+  PROFILE_CATEGORY_PRESETS,
+  type MaskStyle,
+  type RedactionProfile,
+} from '../services/sensitivityEngine';
 import type { AttachedImage, NanoAvailability } from '../services/hybridAI';
 import type { ManualPdfBox, SafeDocumentExportFormat } from '../services/fileRedactor';
 import type { DocumentSession } from '../services/documentSession';
@@ -39,6 +45,8 @@ export function useDocumentWorkflow({
   const [fileMeta, setFileMeta] = useState<string | null>(null);
   const [extractingFile, setExtractingFile] = useState(false);
 
+  const [redactionProfile, setRedactionProfile] = useState<RedactionProfile>('standard');
+  const [maskStyle, setMaskStyle] = useState<MaskStyle>('token');
   const [categories, setCategories] = useState<CategoryFilter>(DEFAULT_CATEGORY_FILTER);
   const [smartContextGuard, setSmartContextGuard] = useState(true);
   const [customTerms, setCustomTerms] = useState<string[]>([]);
@@ -217,10 +225,12 @@ export function useDocumentWorkflow({
       analyzeWithContextGuard(deferredRawText, {
         extraSensitiveTerms: nanoTaggedTerms,
         enabledCategories: categories,
+        redactionProfile,
+        maskStyle,
         smartContextGuard,
         ignoredValues,
       }),
-    [deferredRawText, nanoTaggedTerms, categories, smartContextGuard, ignoredValues]
+    [deferredRawText, nanoTaggedTerms, categories, redactionProfile, maskStyle, smartContextGuard, ignoredValues]
   );
 
   const redaction = useMemo(() => contextAnalysisToRedaction(contextAnalysis), [contextAnalysis]);
@@ -262,6 +272,15 @@ export function useDocumentWorkflow({
 
   const handleRemoveManualBox = useCallback((id: string) => {
     setManualPdfBoxes((prev) => prev.filter((b) => b.id !== id));
+  }, []);
+
+  const handleSelectProfile = useCallback((profile: RedactionProfile) => {
+    nanoScanAbortRef.current?.abort();
+    nanoScannedTextRef.current = null;
+    nanoSpeculativeSkipTextRef.current = null;
+    setRedactionProfile(profile);
+    setCategories({ ...PROFILE_CATEGORY_PRESETS[profile] });
+    setSmartContextGuard(profile !== 'strict');
   }, []);
 
   const handleToggleCategory = useCallback((key: PiiCategory) => {
@@ -420,6 +439,8 @@ export function useDocumentWorkflow({
         const redacted = await exportSanitizedDocumentAs(rawText, originalFile, format, {
           extraSensitiveTerms: nanoTaggedTerms,
           enabledCategories: categories,
+          redactionProfile,
+          maskStyle,
           smartContextGuard,
           ignoredValues,
           manualBoxes: manualPdfBoxes,
@@ -450,6 +471,8 @@ export function useDocumentWorkflow({
       exportingSafeFile,
       nanoTaggedTerms,
       categories,
+      redactionProfile,
+      maskStyle,
       smartContextGuard,
       ignoredValues,
       manualPdfBoxes,
@@ -476,6 +499,8 @@ export function useDocumentWorkflow({
     documentSession,
     fileMeta,
     extractingFile,
+    redactionProfile,
+    maskStyle,
     categories,
     smartContextGuard,
     customTerms,
@@ -493,6 +518,8 @@ export function useDocumentWorkflow({
     redaction,
     leakCheck,
     resolveNanoEntities,
+    handleSelectProfile,
+    setMaskStyle,
     handleRawTextChange,
     handleSelectSample,
     handleTextFileUpload,

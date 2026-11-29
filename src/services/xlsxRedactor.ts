@@ -1,8 +1,11 @@
 import {
   analyzeWithContextGuard,
+  formatTextWithMaskStyle,
   type ContextGuardAnalysis,
   type ContextGuardOptions,
+  type MaskStyle,
 } from './sensitivityEngine.ts';
+import { buildTabularSchemaRules, parseCsvRows } from './lightFileRedactor.ts';
 import type { VaultEntry } from './piiVault.ts';
 
 function decodeXmlEntities(str: string): string {
@@ -83,8 +86,8 @@ function buildVaultReplacer(vault: VaultEntry[]): (text: string) => string {
     if (isNumericOrDate) {
       branches.push(`(?<!\\d)${escaped}(?!\\d)`);
     } else if (entry.category !== 'SECRET') {
-      const pre = /^[A-Za-z0-9_]/.test(entry.original) ? '(?<![A-Za-z0-9_])' : '';
-      const post = /[A-Za-z0-9_]$/.test(entry.original) ? '(?![A-Za-z0-9_])' : '';
+      const pre = /^[A-Za-z0-9]/.test(entry.original) ? '(?<![A-Za-z0-9])' : '';
+      const post = /[A-Za-z0-9]$/.test(entry.original) ? '(?![A-Za-z0-9])' : '';
       branches.push(`${pre}${escaped}${post}`);
     } else {
       branches.push(escaped);
@@ -197,11 +200,37 @@ export async function redactXlsxBuffer(
   metadataStripped: boolean;
 }> {
   const { csvText } = await extractXlsxBufferToCsv(buffer);
-  const analysis = analyzeWithContextGuard(csvText, options);
+  const { rows } = parseCsvRows(csvText);
+  const schema = buildTabularSchemaRules(rows, options);
+  const mergedOptions: ContextGuardOptions = {
+    ...options,
+    extraSensitiveTerms: [...(options.extraSensitiveTerms ?? []), ...schema.extraTerms],
+    forceKeepOriginals: [...(options.forceKeepOriginals ?? []), ...schema.exemptValues],
+  };
 
   const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(buffer);
-  const replaceVault = buildVaultReplacer(analysis.activeVault);
+
+  // Also include workbook sheet tab names in analysis so PII embedded in tab names (e.g. "Luong_NguyenVanAn") is detected
+  const wbFile = zip.file('xl/workbook.xml');
+  const wbXmlOriginal = wbFile ? await wbFile.async('string') : null;
+  const sheetTabNames: string[] = [];
+  if (wbXmlOriginal) {
+    const tabRgx = /<sheet\b[^>]*\bname="([^"]+)"/gi;
+    let tm: RegExpExecArray | null;
+    while ((tm = tabRgx.exec(wbXmlOriginal)) !== null) {
+      if (tm[1]) sheetTabNames.push(decodeXmlEntities(tm[1]));
+    }
+  }
+  const analysisInput =
+    sheetTabNames.length > 0 ? `${csvText}\n${sheetTabNames.join(' ')}` : csvText;
+  const analysis = analyzeWithContextGuard(analysisInput, mergedOptions);
+  const maskStyle: MaskStyle = options.maskStyle ?? 'token';
+  const rawReplacer = buildVaultReplacer(analysis.activeVault);
+  const replaceVault = (text: string) => {
+    const replaced = rawReplacer(text);
+    return replaced === text ? text : formatTextWithMaskStyle(replaced, maskStyle);
+  };
 
   if (analysis.activeVault.length > 0) {
     // 1. Redact sharedStrings.xml (merging fragmented <r><t> runs inside <si> if modified)
@@ -217,7 +246,7 @@ export async function redactXlsxBuffer(
       zip.file('xl/sharedStrings.xml', nextSsXml);
     }
 
-    // 2. Redact inline strings and raw numeric/string cells inside every worksheet
+    // 2. Redact inline strings, numeric/string literal <v> cells, and cached formula string outputs
     const sheetPaths = Object.keys(zip.files).filter((p) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(p));
     for (const sheetPath of sheetPaths) {
       const sheetXml = await zip.file(sheetPath)!.async('string');
@@ -233,16 +262,19 @@ export async function redactXlsxBuffer(
           return `<c${attrs}><is><t xml:space="preserve">${encodeXmlEntities(redacted)}</t></is></c>`;
         }
 
-        // Skip formula cells' <f> expressions; only check literal <v> values (e.g., numeric Student IDs / CCCDs / phones)
+        // Check literal <v> value AND formula <f> text so cached formula outputs (t="str") never leak PII
         const vMatch = inner.match(/<v>([\s\S]*?)<\/v>/);
-        if (!vMatch) return full;
-        const plain = decodeXmlEntities(vMatch[1]);
-        const redacted = replaceVault(plain);
-        if (redacted === plain) return full;
+        const fMatch = inner.match(/<f(?:\s[^>]*)?>([\s\S]*?)<\/f>/);
+        const plainV = vMatch ? decodeXmlEntities(vMatch[1]) : '';
+        const plainF = fMatch ? decodeXmlEntities(fMatch[1]) : '';
+        const redactedV = plainV ? replaceVault(plainV) : '';
+        const formulaLeaks = plainF ? replaceVault(plainF) !== plainF : false;
+        if (redactedV === plainV && !formulaLeaks) return full;
 
-        // Convert to inlineStr so Excel never flags a string inside a numeric <v> cell as corrupt
+        const safeDisplay = redactedV !== plainV ? redactedV : replaceVault(plainF);
+        // Convert to inlineStr (dropping leaking <f> if present) so Excel opens cleanly with 0 leaks
         const cleanedAttrs = attrs.replace(/\s*\bt="[^"]*"/i, '');
-        return `<c${cleanedAttrs} t="inlineStr"><is><t xml:space="preserve">${encodeXmlEntities(redacted)}</t></is></c>`;
+        return `<c${cleanedAttrs} t="inlineStr"><is><t xml:space="preserve">${encodeXmlEntities(safeDisplay)}</t></is></c>`;
       });
       zip.file(sheetPath, nextSheetXml);
     }
@@ -258,6 +290,42 @@ export async function redactXlsxBuffer(
         return `<t${attrs}>${encodeXmlEntities(redacted)}</t>`;
       });
       zip.file(commentPath, nextCXml);
+    }
+
+    // 4. Redact PII embedded inside Excel sheet tab names (xl/workbook.xml) using Excel-legal characters
+    if (wbXmlOriginal) {
+      let tabIdx = 0;
+      const nextWbXml = wbXmlOriginal.replace(
+        /(<sheet\b[^>]*\bname=")([^"]+)(")/gi,
+        (full, pre: string, rawName: string, post: string) => {
+          tabIdx += 1;
+          const decoded = decodeXmlEntities(rawName);
+          const redacted = replaceVault(decoded);
+          if (redacted === decoded) return full;
+          // Excel forbids [ ] : \ / ? * in sheet tab names and caps length at 31 chars
+          const excelSafe =
+            redacted.replace(/[\[\]:\\/?*]/g, '').trim().slice(0, 31) || `Sheet_${tabIdx}`;
+          return `${pre}${encodeXmlEntities(excelSafe)}${post}`;
+        }
+      );
+      if (nextWbXml !== wbXmlOriginal) {
+        zip.file('xl/workbook.xml', nextWbXml);
+      }
+    }
+
+    // 5. Redact PivotTable string caches (xl/pivotCache/*.xml) if present
+    const pivotPaths = Object.keys(zip.files).filter((p) => /^xl\/pivotCache\/.*\.xml$/i.test(p));
+    for (const pivotPath of pivotPaths) {
+      const pXml = await zip.file(pivotPath)!.async('string');
+      const nextPXml = pXml.replace(/(<s\b[^>]*\bv=")([^"]+)(")/g, (full, pre: string, val: string, post: string) => {
+        const plain = decodeXmlEntities(val);
+        const redacted = replaceVault(plain);
+        if (redacted === plain) return full;
+        return `${pre}${encodeXmlEntities(redacted)}${post}`;
+      });
+      if (nextPXml !== pXml) {
+        zip.file(pivotPath, nextPXml);
+      }
     }
   }
 

@@ -10,20 +10,26 @@ import {
   type VaultEntry,
 } from './piiVault.ts';
 import {
+  assessQuasiIdentifierRisk,
   buildSummaryLabel,
   classifySingleEntity,
+  PROFILE_CATEGORY_PRESETS,
   scoreContextText,
   type ClassifiedEntity,
   type ContextGuardAnalysis,
   type ContextGuardOptions,
   type DocumentContextKind,
+  type MaskStyle,
   type NanoAdjudicationResult,
+  type RedactionProfile,
   type SensitivityDecision,
 } from './pii/contextScorer.ts';
 import {
+  extractConfidentialAmounts,
   extractContextualIds,
   extractDatesOfBirth,
   extractLabeledPersonNames,
+  extractPersonAliases,
   extractPrivateOrganizations,
   extractStreetAddresses,
   extractVietnamesePersonNames,
@@ -42,22 +48,37 @@ export {
   type IpClassification,
 } from './pii/heuristics.ts';
 export {
+  extractConfidentialAmounts,
   extractContextualIds,
   extractDatesOfBirth,
   extractLabeledPersonNames,
+  extractPersonAliases,
   extractPrivateOrganizations,
   extractStreetAddresses,
   extractVietnamesePersonNames,
 } from './pii/entityExtractors.ts';
+export { assessQuasiIdentifierRisk, PROFILE_CATEGORY_PRESETS } from './pii/contextScorer.ts';
 export { adjudicateAmbiguousWithNano } from './pii/nanoAdjudicator.ts';
 export type {
   ClassifiedEntity,
   ContextGuardAnalysis,
   ContextGuardOptions,
   DocumentContextKind,
+  MaskStyle,
   NanoAdjudicationResult,
+  RedactionProfile,
   SensitivityDecision,
 };
+
+/**
+ * Formats tokenized safe text according to the user's preferred MaskStyle:
+ * - 'token' (default): preserves semantic tokens like [PERSON_1], [EMAIL_1] for AI continuity & peek
+ * - 'blackout': replaces tokens with fixed-width solid blocks ('██████') so even entity type/length stays hidden
+ */
+export function formatTextWithMaskStyle(redactedText: string, maskStyle: MaskStyle = 'token'): string {
+  if (maskStyle !== 'blackout' || !redactedText) return redactedText;
+  return redactedText.replace(/\[[A-Z]+_\d+\]/g, '██████');
+}
 
 const TEXT_ENCODER = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
 
@@ -156,12 +177,14 @@ export function analyzeWithContextGuard(
   const {
     extraSensitiveTerms = [],
     enabledCategories = DEFAULT_CATEGORY_FILTER,
-    smartContextGuard = true,
+    redactionProfile = 'standard',
+    smartContextGuard = redactionProfile !== 'strict',
     existingVault = [],
     forceMaskOriginals = [],
     forceKeepOriginals = [],
     ignoredValues = [],
   } = options;
+  const effectiveSmartGuard = redactionProfile === 'strict' ? false : smartContextGuard;
 
   const autoTerms: SensitiveTermInput[] = [];
   const existingLower = new Set(
@@ -180,15 +203,34 @@ export function analyzeWithContextGuard(
   if (enabledCategories.ORG !== false) {
     for (const org of extractPrivateOrganizations(rawText)) pushAuto(org, 'ORG');
   }
+  const detectedPersons: string[] = [];
   if (enabledCategories.PERSON !== false) {
-    for (const name of extractLabeledPersonNames(rawText)) pushAuto(name, 'PERSON');
-    for (const vnName of extractVietnamesePersonNames(rawText)) pushAuto(vnName, 'PERSON');
+    for (const name of extractLabeledPersonNames(rawText)) {
+      pushAuto(name, 'PERSON');
+      detectedPersons.push(name);
+    }
+    for (const vnName of extractVietnamesePersonNames(rawText)) {
+      pushAuto(vnName, 'PERSON');
+      detectedPersons.push(vnName);
+    }
+    for (const term of extraSensitiveTerms) {
+      if (typeof term !== 'string' && term.category === 'PERSON' && term.text.trim()) {
+        detectedPersons.push(term.text.trim());
+      }
+    }
+    // Coreference / alias propagation: catch short names after honorifics ("anh Tuấn Anh") and @handles
+    for (const linked of extractPersonAliases(rawText, detectedPersons)) {
+      pushAuto(linked.alias, 'PERSON');
+    }
   }
   if (enabledCategories.ID !== false) {
     for (const idVal of extractContextualIds(rawText)) pushAuto(idVal, 'ID');
   }
   if (enabledCategories.DOB !== false) {
     for (const dob of extractDatesOfBirth(rawText)) pushAuto(dob, 'DOB');
+  }
+  if (redactionProfile === 'strict' && enabledCategories.CUSTOM !== false) {
+    for (const amt of extractConfidentialAmounts(rawText)) pushAuto(amt, 'CUSTOM');
   }
 
   const mergedExtraTerms =
@@ -200,6 +242,7 @@ export function analyzeWithContextGuard(
 
   if (candidates.length === 0) {
     const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started;
+    const quasiRiskWarning = assessQuasiIdentifierRisk(base.redactedText);
     return {
       contextKind: 'CLEAN',
       entities: [],
@@ -212,6 +255,7 @@ export function analyzeWithContextGuard(
       leaksFound: base.leaksFound,
       sourceCounts: base.sourceCounts,
       summaryLabel: 'No sensitive data detected',
+      quasiRiskWarning,
       analysisTimeMs: Number(elapsed.toFixed(2)),
     };
   }
@@ -233,7 +277,7 @@ export function analyzeWithContextGuard(
         isHardSecret: false,
       };
     }
-    return smartContextGuard
+    return effectiveSmartGuard
       ? classifySingleEntity(entry, rawText, docScores, forceMaskSet, forceKeepSet)
       : {
           ...entry,
@@ -270,6 +314,7 @@ export function analyzeWithContextGuard(
   );
   const leaksFound = verifyZeroLeak(redactedText, activeVault);
   const sourceCounts = countVaultBySource(activeVault);
+  const quasiRiskWarning = assessQuasiIdentifierRisk(redactedText);
   const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started;
 
   return {
@@ -289,6 +334,7 @@ export function analyzeWithContextGuard(
       keptSafeByContext.length,
       docScores.topBenignLabel
     ),
+    quasiRiskWarning,
     analysisTimeMs: Number(elapsed.toFixed(2)),
   };
 }

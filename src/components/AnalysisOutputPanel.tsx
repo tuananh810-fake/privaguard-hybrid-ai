@@ -20,6 +20,7 @@ import type {
   PartialStructuredAudit,
 } from '../services/hybridAI';
 import type { RedactionResult, VaultEntry } from '../services/piiVault';
+import { formatTextWithMaskStyle, type MaskStyle } from '../services/sensitivityEngine';
 import type { ManualPdfBox, SafeDocumentExportFormat } from '../services/fileRedactor';
 import type { DocumentSession } from '../services/documentSession';
 import { ExportMenuButton, ExportMenuOption } from './ExportMenuButton';
@@ -43,6 +44,7 @@ function prefetchAiCheckView(): void {
   if (aiViewPrefetched) return;
   aiViewPrefetched = true;
   void import('./output/AiCheckView').catch(() => {});
+  void import('../services/hybridAI').catch(() => {});
 }
 
 export type OutputTabKey = 'safe_doc' | 'ai_check';
@@ -58,6 +60,8 @@ export interface AnalysisOutputPanelProps {
   imageMaskCount: number;
   onOpenImageRedactor: () => void;
   redaction: RedactionResult;
+  maskStyle: MaskStyle;
+  quasiRiskWarning?: string | null;
   leakCheck: number;
   ignoredValues: string[];
   manualPdfBoxes: ManualPdfBox[];
@@ -109,6 +113,8 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
     imageMaskCount,
     onOpenImageRedactor,
     redaction,
+    maskStyle,
+    quasiRiskWarning,
     leakCheck,
     ignoredValues,
     manualPdfBoxes,
@@ -161,7 +167,7 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
     async function handleCopySafeText() {
       if (!redaction.redactedText) return;
       try {
-        await navigator.clipboard.writeText(redaction.redactedText);
+        await navigator.clipboard.writeText(formatTextWithMaskStyle(redaction.redactedText, maskStyle));
         setSafeCopied(true);
         setTimeout(() => setSafeCopied(false), 1800);
       } catch {
@@ -381,6 +387,8 @@ export const AnalysisOutputPanel: React.FC<AnalysisOutputPanelProps> = memo(
             imageMaskCount={imageMaskCount}
             onOpenImageRedactor={onOpenImageRedactor}
             redaction={redaction}
+            maskStyle={maskStyle}
+            quasiRiskWarning={quasiRiskWarning}
             ignoredValues={ignoredValues}
             manualPdfBoxes={manualPdfBoxes}
             onWhitelistValue={onWhitelistValue}

@@ -9,6 +9,7 @@ import type {
 } from './documentSession.ts';
 import {
   analyzeWithContextGuard,
+  formatTextWithMaskStyle,
   type ContextGuardAnalysis,
   type ContextGuardOptions,
 } from './sensitivityEngine.ts';
@@ -432,6 +433,7 @@ export async function redactPdfBuffer(
             canvas,
           }).promise;
 
+          const isBlackout = options.maskStyle === 'blackout';
           let localBoxes = 0;
           for (const box of pageVaultBoxes[pIdx]) {
             const p1 = renderViewport.convertToViewportPoint(box.x, box.y);
@@ -444,11 +446,13 @@ export async function redactPdfBuffer(
             ctx.fillStyle = '#09090b';
             ctx.fillRect(rx, ry, rw, rh);
 
-            const fontSize = Math.max(9, Math.min(13, Math.round(rh * 0.62)));
-            ctx.fillStyle = '#ffffff';
-            ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-            ctx.textBaseline = 'middle';
-            ctx.fillText(box.token, rx + 4, ry + rh / 2, Math.max(10, rw - 8));
+            if (!isBlackout) {
+              const fontSize = Math.max(9, Math.min(13, Math.round(rh * 0.62)));
+              ctx.fillStyle = '#ffffff';
+              ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+              ctx.textBaseline = 'middle';
+              ctx.fillText(box.token, rx + 4, ry + rh / 2, Math.max(10, rw - 8));
+            }
             localBoxes += 1;
           }
 
@@ -459,11 +463,13 @@ export async function redactPdfBuffer(
             const mh = Math.max(14, Math.round(mb.hRatio * canvas.height));
             ctx.fillStyle = '#09090b';
             ctx.fillRect(mx, my, mw, mh);
-            const fontSize = Math.max(9, Math.min(13, Math.round(mh * 0.45)));
-            ctx.fillStyle = '#ffffff';
-            ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-            ctx.textBaseline = 'middle';
-            ctx.fillText(mb.label || '[HIDDEN]', mx + 4, my + mh / 2, Math.max(10, mw - 8));
+            if (!isBlackout) {
+              const fontSize = Math.max(9, Math.min(13, Math.round(mh * 0.45)));
+              ctx.fillStyle = '#ffffff';
+              ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+              ctx.textBaseline = 'middle';
+              ctx.fillText(mb.label || '[HIDDEN]', mx + 4, my + mh / 2, Math.max(10, mw - 8));
+            }
             localBoxes += 1;
           }
 
@@ -641,11 +647,12 @@ export async function redactFileLocally(
 
   const raw = await file.text();
   const analysis = analyzeWithContextGuard(raw, options);
+  const formattedOut = formatTextWithMaskStyle(analysis.redactedText, options.maskStyle);
   const outMime =
     ext === 'md'
       ? 'text/markdown;charset=utf-8'
       : 'text/plain;charset=utf-8';
-  const blob = new Blob([analysis.redactedText], { type: outMime });
+  const blob = new Blob([formattedOut], { type: outMime });
 
   return {
     blob,
@@ -727,9 +734,10 @@ export async function exportSanitizedDocumentAs(
   }
 
   const analysis = analyzeWithContextGuard(rawText, options);
+  const formattedSafeText = formatTextWithMaskStyle(analysis.redactedText, options.maskStyle);
 
   if (targetFormat === 'docx') {
-    const bytes = await buildNativeDocxBytes('', analysis.redactedText, false);
+    const bytes = await buildNativeDocxBytes('', formattedSafeText, false);
     const mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     return {
       blob: new Blob([bytes.buffer as ArrayBuffer], { type: mimeType }),
@@ -756,7 +764,7 @@ export async function exportSanitizedDocumentAs(
         ? redactCsvTextPreservingStructure(rawText, options).redactedText
         : structuredKind === 'json'
           ? redactJsonTextPreservingSyntax(rawText, options).redactedText
-          : analysis.redactedText;
+          : formattedSafeText;
     let bytes: Uint8Array;
     if (typeof document !== 'undefined') {
       const { renderStructuredTextToPdfBytes } = await import('./richPdfRenderer.ts');
@@ -791,7 +799,7 @@ export async function exportSanitizedDocumentAs(
           exportedAt: new Date().toISOString(),
           contextKind: analysis.contextKind,
           maskedCount: analysis.activeVault.length,
-          safeText: analysis.redactedText,
+          safeText: formattedSafeText,
         },
         null,
         2
@@ -811,7 +819,7 @@ export async function exportSanitizedDocumentAs(
   const isMd = targetFormat === 'md';
   const mimeType = isMd ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8';
   return {
-    blob: new Blob([analysis.redactedText], { type: mimeType }),
+    blob: new Blob([formattedSafeText], { type: mimeType }),
     fileName: `${safeStem}.${isMd ? 'md' : 'txt'}`,
     mimeType,
     formatPreserved: true,

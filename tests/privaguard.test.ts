@@ -54,9 +54,11 @@ import {
   extractPrivateOrganizations,
   extractStreetAddresses,
   extractVietnamesePersonNames,
+  formatTextWithMaskStyle,
   isKnownTestCard,
   isPlaceholderSecret,
   isValidLuhn,
+  PROFILE_CATEGORY_PRESETS,
 } from '../src/services/sensitivityEngine.ts';
 import {
   exportSanitizedDocumentAs,
@@ -1495,4 +1497,168 @@ test('v8.4 native XLSX in-place OpenXML redaction: masks sharedStrings & numeric
   assert.ok(!outSheet.includes('24022761'), 'Numeric Student ID must be redacted in sheet1.xml');
   assert.ok(outSheet.includes('t="inlineStr"'), 'Redacted numeric cell must be upgraded to t="inlineStr" for valid Excel XML');
   assert.ok(!outCore.includes('Leaked Author'), 'Author metadata must be scrubbed from core.xml');
+});
+
+test('v8.5 fail-closed context windows, unaccented VN Title-Case names, and tuition/contract-date blast-radius guards', () => {
+  // 1. Fail-closed multi-occurrence context: IP first seen in benign example, later in production breach -> MUST mask
+  const multiOccurrence = [
+    'Cisco lab example tutorial: sample subnet 10.0.1.5 for practice.',
+    'Note: follow the textbook exercise above.',
+    'URGENT production incident: live database breach detected on 10.0.1.5 — rotate credentials now.',
+  ].join('\n');
+  const multiRes = analyzeWithContextGuard(multiOccurrence, { smartContextGuard: true });
+  assert.ok(!multiRes.redactedText.includes('10.0.1.5'), 'Fail-closed multi-occurrence must mask IP appearing in production breach');
+  assert.equal(multiRes.leaksFound, 0);
+
+  // 2. Unaccented Vietnamese Title-Case names + blast-radius protection for tuition & contract/deadline dates
+  const roster = [
+    'Danh sách sinh viên lớp CNTT',
+    'Nguyen Van An | Mã SV: 24022761 | Ngày sinh: 10/08/2006 | Học phí: 24500000 VNĐ',
+    'Tran Thi Thu Ha | Ngày ký: 15/09/2025 | Hạn nộp: 20/11/2026 | Mã đợt: 20261129',
+  ].join('\n');
+  const rosterRes = analyzeWithContextGuard(roster, { smartContextGuard: true });
+  assert.ok(!rosterRes.redactedText.includes('Nguyen Van An'), 'Unaccented Title-Case VN name must be masked');
+  assert.ok(!rosterRes.redactedText.includes('Tran Thi Thu Ha'), 'Unaccented 4-word VN name must be masked');
+  assert.ok(!rosterRes.redactedText.includes('24022761'), 'Student ID must be masked');
+  assert.ok(!rosterRes.redactedText.includes('10/08/2006'), 'Student DOB must be masked');
+  assert.ok(rosterRes.redactedText.includes('24500000'), 'Tuition amount must NOT be falsely masked as ID');
+  assert.ok(rosterRes.redactedText.includes('15/09/2025'), 'Contract signing date must NOT be falsely masked as DOB');
+  assert.ok(rosterRes.redactedText.includes('20/11/2026'), 'Deadline date must NOT be falsely masked as DOB');
+  assert.ok(rosterRes.redactedText.includes('20261129'), 'YYYYMMDD batch code must NOT be falsely masked as ID');
+  assert.equal(rosterRes.leaksFound, 0);
+});
+
+test('v8.5 coreference/alias propagation & quasi-identifier risk warning', () => {
+  const doc = [
+    'Họ và tên: Nguyễn Tuấn Anh (CCCD: 001098012345).',
+    'Sau cuộc họp, anh Tuấn Anh đã phê duyệt tài liệu và xác nhận qua @tuananh98.',
+    'Patient: Sarah Jenkins reviewed the chart. Later Ms. Jenkins approved discharge via @sarah.jenkins.',
+  ].join('\n');
+  const res = analyzeWithContextGuard(doc, { smartContextGuard: true });
+  assert.ok(!res.redactedText.includes('Nguyễn Tuấn Anh'));
+  assert.ok(!res.redactedText.includes('Tuấn Anh'), 'Short given-name alias after honorific must be masked');
+  assert.ok(!res.redactedText.includes('@tuananh98'), 'Derived @handle must be masked');
+  assert.ok(!res.redactedText.includes('Sarah Jenkins'));
+  assert.ok(!res.redactedText.includes('Jenkins'), 'Western surname alias after honorific must be masked');
+  assert.ok(!res.redactedText.includes('@sarah.jenkins'), 'Derived Western @handle must be masked');
+  assert.equal(res.leaksFound, 0);
+
+  // Indirect quasi-identifier warning when >= 3 indirect attributes co-occur without direct PII
+  const quasiDoc =
+    'Trưởng phòng Pháp chế duy nhất, sinh năm 1991, tốt nghiệp ĐH Luật HN, đang điều trị ung thư tuyến giáp tại bệnh viện.';
+  const quasiRes = analyzeWithContextGuard(quasiDoc, { smartContextGuard: true });
+  assert.ok(quasiRes.quasiRiskWarning && quasiRes.quasiRiskWarning.includes('Indirect re-identification risk'));
+});
+
+test('v8.5 smart protection profiles (standard / strict / dev_logs) & blackout mask style', () => {
+  const sample = [
+    'Nhân viên: Nguyễn Tuấn Anh | Email: an.nguyen@acmecorp.io',
+    'Mức lương: 45.000.000 VNĐ | Giá chào thầu: 14,8 tỷ VNĐ',
+    'Server log: 203.113.128.45 | key=AIzaSyD9xK2mPqR8vL1nW4zT7cB0fH6jY3eU5aQ',
+  ].join('\n');
+
+  const standard = analyzeWithContextGuard(sample, {
+    redactionProfile: 'standard',
+    enabledCategories: PROFILE_CATEGORY_PRESETS.standard,
+  });
+  assert.ok(standard.redactedText.includes('45.000.000 VNĐ'), 'Standard profile preserves financial figures for AI analysis');
+  assert.ok(!standard.redactedText.includes('Nguyễn Tuấn Anh'));
+
+  const strict = analyzeWithContextGuard(sample, {
+    redactionProfile: 'strict',
+    enabledCategories: PROFILE_CATEGORY_PRESETS.strict,
+  });
+  assert.ok(!strict.redactedText.includes('45.000.000 VNĐ'), 'Strict profile masks labeled salary');
+  assert.ok(!strict.redactedText.includes('14,8 tỷ VNĐ'), 'Strict profile masks labeled bid price');
+
+  const devLogs = analyzeWithContextGuard(sample, {
+    redactionProfile: 'dev_logs',
+    enabledCategories: PROFILE_CATEGORY_PRESETS.dev_logs,
+  });
+  assert.ok(!devLogs.redactedText.includes('AIzaSyD9xK2mPqR8vL1nW4zT7cB0fH6jY3eU5aQ'));
+  assert.ok(!devLogs.redactedText.includes('203.113.128.45'));
+  assert.ok(devLogs.redactedText.includes('Nguyễn Tuấn Anh'), 'Dev logs profile leaves prose person names intact');
+
+  const blackout = formatTextWithMaskStyle(standard.redactedText, 'blackout');
+  assert.ok(blackout.includes('██████'));
+  assert.ok(!/\[[A-Z]+_\d+\]/.test(blackout));
+});
+
+test('v8.5 schema-aware CSV, JSON keys/numbers, and XLSX formula + sheet-tab + pivotCache redaction', async () => {
+  // 1. Schema-aware CSV: redacts foreign name in "Full Name" & DOB, preserves "Lương" & "Ngày ký" in standard mode
+  const csv = [
+    'Full Name,Ngày sinh,Lương,Ngày ký',
+    'Kenji Tanaka,14/03/1992,45000000,15/09/2025',
+  ].join('\n');
+  const csvStd = redactCsvTextPreservingStructure(csv, { redactionProfile: 'standard' });
+  assert.ok(!csvStd.redactedText.includes('Kenji Tanaka'), 'Schema-aware Full Name column masks foreign names');
+  assert.ok(!csvStd.redactedText.includes('14/03/1992'), 'Schema-aware DOB column masks DOB');
+  assert.ok(csvStd.redactedText.includes('45000000'), 'Standard CSV keeps Lương column intact for analysis');
+  assert.ok(csvStd.redactedText.includes('15/09/2025'), 'Standard CSV keeps Ngày ký column intact');
+
+  const csvStrictBlackout = redactCsvTextPreservingStructure(csv, {
+    redactionProfile: 'strict',
+    maskStyle: 'blackout',
+  });
+  assert.ok(!csvStrictBlackout.redactedText.includes('45000000'), 'Strict CSV masks Lương column');
+  assert.ok(csvStrictBlackout.redactedText.includes('██████'), 'Blackout mask style replaces tokens');
+
+  // 2. JSON object key PII + numeric PII
+  const rawJson = JSON.stringify({
+    'an.nguyen@acmecorp.io': { studentId: 24022761, phone: 84912345678, score: 95 },
+  });
+  const jsonRes = redactJsonTextPreservingSyntax(rawJson, { redactionProfile: 'standard' });
+  assert.equal(jsonRes.validJson, true);
+  assert.ok(!jsonRes.redactedText.includes('an.nguyen@acmecorp.io'), 'JSON object key PII must be redacted');
+  assert.ok(!jsonRes.redactedText.includes('24022761'), 'JSON numeric studentId must be redacted');
+  assert.ok(!jsonRes.redactedText.includes('84912345678'), 'JSON numeric phone must be redacted');
+  assert.ok(jsonRes.redactedText.includes('95'), 'Non-PII JSON numeric score must stay intact');
+
+  // 3. XLSX cached formula string, sheet tab name & pivotCache
+  const { default: JSZip } = await import('jszip');
+  const { redactXlsxBuffer } = await import('../src/services/xlsxRedactor.ts');
+  const zip = new JSZip();
+  zip.file(
+    'xl/workbook.xml',
+    '<?xml version="1.0" encoding="UTF-8"?><workbook><sheets><sheet name="Luong_Nguyen Van An" sheetId="1" r:id="rId1"/></sheets></workbook>'
+  );
+  zip.file(
+    'xl/sharedStrings.xml',
+    '<?xml version="1.0" encoding="UTF-8"?><sst><si><t>Full Name</t></si><si><t>Nguyen Van An</t></si></sst>'
+  );
+  zip.file(
+    'xl/worksheets/sheet1.xml',
+    '<?xml version="1.0" encoding="UTF-8"?><worksheet><sheetData>' +
+      '<row r="1"><c r="A1" t="s"><v>0</v></c></row>' +
+      '<row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2" t="str"><f>CONCAT(A2,"-VIP")</f><v>Nguyen Van An-VIP</v></c></row>' +
+      '</sheetData></worksheet>'
+  );
+  zip.file(
+    'xl/pivotCache/pivotCacheDefinition1.xml',
+    '<?xml version="1.0" encoding="UTF-8"?><pivotCacheDefinition><cacheFields><cacheField name="Full Name"><sharedItems><s v="Nguyen Van An"/></sharedItems></cacheField></cacheFields></pivotCacheDefinition>'
+  );
+  const srcBuf = (await zip.generateAsync({ type: 'arraybuffer' })) as ArrayBuffer;
+  const outXlsx = await redactXlsxBuffer(srcBuf, { redactionProfile: 'standard' });
+  const outZip = await JSZip.loadAsync(outXlsx.bytes);
+  const outWb = await outZip.file('xl/workbook.xml')!.async('string');
+  const outSheet = await outZip.file('xl/worksheets/sheet1.xml')!.async('string');
+  const outPivot = await outZip.file('xl/pivotCache/pivotCacheDefinition1.xml')!.async('string');
+
+  assert.ok(!outWb.includes('Nguyen Van An'), 'Sheet tab name PII must be redacted');
+  assert.ok(!/name="[^"]*[\[\]:\\/?*]/.test(outWb), 'Redacted Excel sheet tab name must avoid illegal characters');
+  assert.ok(!outSheet.includes('Nguyen Van An'), 'Cached formula string t="str" must be redacted');
+  assert.ok(!outPivot.includes('Nguyen Van An'), 'PivotTable cache string must be redacted');
+});
+
+test('v8.5 extractCandidateTextForNano: Head + Tail sampling preserves Page 1 header and final signature block', () => {
+  const middleFiller = Array.from({ length: 120 }, (_, i) => `Section ${i + 1}: General Manager Clause ${i} for Acme Corp.`).join('\n');
+  const longContract = [
+    'Client: Elena Rostova (Head of Procurement)',
+    middleFiller,
+    'Signed by: Marcus Vance, Chief Operating Officer at Horizon BioLabs',
+  ].join('\n');
+  const sampled = extractCandidateTextForNano(longContract, 2400);
+  assert.ok(sampled.includes('Elena Rostova'), 'Head entity on page 1 must be preserved');
+  assert.ok(sampled.includes('Marcus Vance'), 'Tail signature-block entity on final page must be preserved');
+  assert.ok(sampled.length <= 2450);
 });

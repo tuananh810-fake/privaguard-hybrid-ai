@@ -1,6 +1,13 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, KeyRound, Plus, RotateCcw, Search, Shield, X } from 'lucide-react';
 import { CategoryFilter, PiiCategory, RedactionResult } from '../services/piiVault';
+import type { MaskStyle, RedactionProfile } from '../services/sensitivityEngine';
+
+const PROFILE_OPTIONS: { id: RedactionProfile; label: string; desc: string }[] = [
+  { id: 'standard', label: 'Standard', desc: 'Best for AI — hides PII, keeps dates & totals' },
+  { id: 'strict', label: 'Strict share', desc: 'Public release — hides all PII, salaries & deals' },
+  { id: 'dev_logs', label: 'Dev logs', desc: 'Debug mode — hides keys, tokens, emails & public IPs' },
+];
 
 export const CATEGORY_LABELS: { key: PiiCategory; label: string }[] = [
   { key: 'SECRET', label: 'API keys & secrets' },
@@ -16,6 +23,10 @@ export const CATEGORY_LABELS: { key: PiiCategory; label: string }[] = [
 ];
 
 interface ProtectionDrawerProps {
+  redactionProfile: RedactionProfile;
+  onSelectProfile: (profile: RedactionProfile) => void;
+  maskStyle: MaskStyle;
+  onSelectMaskStyle: (style: MaskStyle) => void;
   categories: CategoryFilter;
   onToggleCategory: (key: PiiCategory) => void;
   smartContextGuard: boolean;
@@ -39,6 +50,10 @@ interface ProtectionDrawerProps {
  */
 export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
   ({
+    redactionProfile,
+    onSelectProfile,
+    maskStyle,
+    onSelectMaskStyle,
     categories,
     onToggleCategory,
     smartContextGuard,
@@ -144,8 +159,69 @@ export const ProtectionDrawer: React.FC<ProtectionDrawerProps> = memo(
           </div>
 
           <div className="flex-1 space-y-6 overflow-y-auto px-5 py-5 text-[13.5px]">
-            {/* 1. Categories to protect */}
+            {/* 0. Smart Protection Profile & Mask Style */}
             <section className="space-y-3">
+              <h3 className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--n-muted)]">
+                Protection profile
+              </h3>
+              <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Protection profile">
+                {PROFILE_OPTIONS.map((p) => {
+                  const active = redactionProfile === p.id;
+                  return (
+                    <button
+                      type="button"
+                      key={p.id}
+                      aria-pressed={active}
+                      onClick={() => onSelectProfile(p.id)}
+                      title={p.desc}
+                      className={`rounded-md border px-2 py-1.5 text-center text-[12px] font-medium transition ${
+                        active
+                          ? 'border-[var(--n-accent-border)] bg-[var(--n-accent-soft)] text-[var(--n-accent)]'
+                          : 'border-[var(--n-border)] bg-[var(--n-surface)] text-[var(--n-muted)] hover:bg-[var(--n-hover)] hover:text-[var(--n-text)]'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11.5px] text-[var(--n-muted)]">
+                {PROFILE_OPTIONS.find((p) => p.id === redactionProfile)?.desc}
+              </p>
+
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--n-border)] bg-[var(--n-surface)] px-3 py-2">
+                <span className="text-[12.5px] font-medium text-[var(--n-text)]">Output mask style</span>
+                <div role="group" aria-label="Output mask style" className="inline-flex rounded-md border border-[var(--n-border)] bg-[var(--n-bg)] p-0.5">
+                  <button
+                    type="button"
+                    aria-pressed={maskStyle === 'token'}
+                    onClick={() => onSelectMaskStyle('token')}
+                    className={`rounded px-2 py-0.5 font-mono text-[11px] font-medium transition ${
+                      maskStyle === 'token'
+                        ? 'bg-[var(--n-accent-soft)] text-[var(--n-accent)]'
+                        : 'text-[var(--n-muted)] hover:text-[var(--n-text)]'
+                    }`}
+                  >
+                    [TOKEN_1]
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={maskStyle === 'blackout'}
+                    onClick={() => onSelectMaskStyle('blackout')}
+                    className={`rounded px-2 py-0.5 font-mono text-[11px] font-medium transition ${
+                      maskStyle === 'blackout'
+                        ? 'bg-[var(--n-accent-soft)] text-[var(--n-accent)]'
+                        : 'text-[var(--n-muted)] hover:text-[var(--n-text)]'
+                    }`}
+                  >
+                    ██████
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {/* 1. Categories to protect */}
+            <section className="space-y-3 border-t border-[var(--n-border)] pt-5">
               <h3 className="text-[11.5px] font-semibold uppercase tracking-wider text-[var(--n-muted)]">
                 Auto-redact categories
               </h3>

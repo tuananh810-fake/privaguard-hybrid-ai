@@ -1,8 +1,10 @@
-import type { VaultEntry } from './piiVault.ts';
+import type { PiiCategory, SensitiveTermInput, VaultEntry } from './piiVault.ts';
 import {
   analyzeWithContextGuard,
+  formatTextWithMaskStyle,
   type ContextGuardAnalysis,
   type ContextGuardOptions,
+  type MaskStyle,
 } from './sensitivityEngine.ts';
 
 function escapeRegExp(str: string): string {
@@ -59,30 +61,63 @@ export function replaceWithVault(text: string, vault: VaultEntry[]): string {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Syntax-Safe JSON Redactor
+// 1. Syntax-Safe JSON Redactor (Keys + String & Numeric PII + Blackout Style)
 // ---------------------------------------------------------------------------
+
+const JSON_NUMERIC_PII_KEY_REGEX =
+  /^(?:phone|mobile|tel|telephone|sdt|so_dien_thoai|cccd|cmnd|ssn|national_id|citizen_id|student_?id|mssv|msv|employee_?id|mnv|tax_?id|mst|bank_?account|account_?no|account_?number|stk|card_?number|pan|bhyt|passport)$/i;
+const JSON_STRICT_AMOUNT_KEY_REGEX =
+  /^(?:salary|base_?salary|compensation|luong|muc_?luong|bid_?price|deal_?value|payout|wire_?amount)$/i;
 
 export function redactJsonTextPreservingSyntax(
   rawJson: string,
   options: ContextGuardOptions = {}
 ): { redactedText: string; analysis: ContextGuardAnalysis; validJson: boolean } {
   const analysis = analyzeWithContextGuard(rawJson, options);
+  const maskStyle: MaskStyle = options.maskStyle ?? 'token';
+  const isStrict = options.redactionProfile === 'strict';
+  const maskStr = (s: string) => formatTextWithMaskStyle(replaceWithVault(s, analysis.activeVault), maskStyle);
 
   try {
     const parsed: unknown = JSON.parse(rawJson);
     const vault = analysis.activeVault;
+    const vaultByOriginal = new Map<string, string>();
+    for (const v of vault) {
+      vaultByOriginal.set(v.original.trim(), v.token);
+    }
 
-    const transform = (node: unknown): unknown => {
+    const transform = (node: unknown, parentKey = ''): unknown => {
       if (typeof node === 'string') {
-        return replaceWithVault(node, vault);
+        return maskStr(node);
+      }
+      if (typeof node === 'number' && Number.isFinite(node)) {
+        const asStr = String(node);
+        const exactToken = vaultByOriginal.get(asStr);
+        if (exactToken) {
+          return formatTextWithMaskStyle(exactToken, maskStyle);
+        }
+        if (
+          asStr.length >= 6 &&
+          (JSON_NUMERIC_PII_KEY_REGEX.test(parentKey) ||
+            (isStrict && JSON_STRICT_AMOUNT_KEY_REGEX.test(parentKey)))
+        ) {
+          const fallbackToken = /phone|mobile|tel|sdt/i.test(parentKey)
+            ? '[PHONE_1]'
+            : JSON_STRICT_AMOUNT_KEY_REGEX.test(parentKey)
+              ? '[CUSTOM_1]'
+              : '[ID_1]';
+          return formatTextWithMaskStyle(fallbackToken, maskStyle);
+        }
+        return node;
       }
       if (Array.isArray(node)) {
-        return node.map(transform);
+        return node.map((item) => transform(item, parentKey));
       }
       if (node && typeof node === 'object') {
         const out: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-          out[k] = transform(v);
+          const safeKey = maskStr(k);
+          out[safeKey] = transform(v, k);
         }
         return out;
       }
@@ -93,13 +128,133 @@ export function redactJsonTextPreservingSyntax(
     const redactedText = JSON.stringify(transform(parsed), null, indent);
     return { redactedText, analysis, validJson: true };
   } catch {
-    return { redactedText: analysis.redactedText, analysis, validJson: false };
+    return {
+      redactedText: formatTextWithMaskStyle(analysis.redactedText, maskStyle),
+      analysis,
+      validJson: false,
+    };
   }
 }
 
 // ---------------------------------------------------------------------------
-// 1b. RFC-4180 Quote-Safe CSV Cell-Level Redactor
+// 1b. Schema-Aware Column Classifier + RFC-4180 Quote-Safe CSV Redactor
 // ---------------------------------------------------------------------------
+
+export type TabularColumnKind =
+  | 'PERSON'
+  | 'DOB'
+  | 'ID'
+  | 'ADDRESS'
+  | 'FINANCIAL'
+  | 'ANALYTICAL_DATE'
+  | 'NEUTRAL';
+
+export function classifyTableColumnHeader(header: string): TabularColumnKind {
+  const h = header.trim().toLowerCase();
+  if (!h) return 'NEUTRAL';
+  if (
+    /^(?:họ\s*(?:và\s*)?tên|tên\s*(?:sinh\s*viên|nhân\s*viên|khách\s*hàng|bệnh\s*nhân|đầy\s*đủ)|người\s*(?:nhận|đại\s*diện|ký)|full\s*name|person\s*name|student\s*name|employee\s*name|patient\s*name|customer\s*name|client\s*name|beneficiary)$/i.test(
+      h
+    )
+  ) {
+    return 'PERSON';
+  }
+  if (/^(?:ngày\s*sinh|năm\s*sinh|dob|date\s*of\s*birth|birth\s*date|birthday)$/i.test(h)) {
+    return 'DOB';
+  }
+  if (
+    /^(?:mã\s*sv|mssv|msv|mã\s*sinh\s*viên|student\s*id|mã\s*nv|mnv|employee\s*id|cccd|cmnd|ssn|mst|mã\s*số\s*thuế|tax\s*id|stk|số\s*tài\s*khoản|account\s*(?:no\.?|number)|bhyt|passport|hộ\s*chiếu|mrn)$/i.test(
+      h
+    )
+  ) {
+    return 'ID';
+  }
+  if (/^(?:địa\s*chỉ|nơi\s*ở|thường\s*trú|quê\s*quán|address|home\s*address|street\s*address)$/i.test(h)) {
+    return 'ADDRESS';
+  }
+  if (
+    /(?:lương|học\s*phí|doanh\s*thu|chi\s*phí|tổng\s*tiền|số\s*tiền|thành\s*tiền|giá\s*trị|số\s*dư|salary|tuition|compensation|amount|total|price|revenue|fee|cost|balance|budget)/i.test(
+      h
+    )
+  ) {
+    return 'FINANCIAL';
+  }
+  if (
+    /(?:ngày\s*(?:ký|lập|cấp|tạo|hiệu\s*lực|hết\s*hạn|nhập\s*học|khám|xuất|thanh\s*toán)|hạn\s*nộp|effective|signed|expir|deadline|due\s*date|order\s*date|invoice\s*date|created|updated)/i.test(
+      h
+    )
+  ) {
+    return 'ANALYTICAL_DATE';
+  }
+  return 'NEUTRAL';
+}
+
+export function buildTabularSchemaRules(
+  rows: string[][],
+  options: ContextGuardOptions = {}
+): {
+  columnKinds: TabularColumnKind[];
+  extraTerms: SensitiveTermInput[];
+  exemptValues: string[];
+} {
+  if (rows.length < 2) return { columnKinds: [], extraTerms: [], exemptValues: [] };
+  const headers = rows[0];
+  const columnKinds = headers.map(classifyTableColumnHeader);
+  const enabled = options.enabledCategories;
+  const isStrict = options.redactionProfile === 'strict';
+  const extraTerms: SensitiveTermInput[] = [];
+  const exemptValues: string[] = [];
+  const seenExtra = new Set<string>();
+  const seenExempt = new Set<string>();
+
+  const pushExtra = (text: string, category: PiiCategory) => {
+    const clean = text.trim();
+    if (clean.length < 2) return;
+    const key = clean.toLowerCase();
+    if (seenExtra.has(key)) return;
+    seenExtra.add(key);
+    extraTerms.push({ text: clean, source: 'regex', category });
+  };
+
+  for (let r = 1; r < rows.length; r++) {
+    const row = rows[r];
+    for (let c = 0; c < columnKinds.length && c < row.length; c++) {
+      const kind = columnKinds[c];
+      const cell = (row[c] || '').trim();
+      if (!cell || cell.length < 2) continue;
+
+      if (kind === 'PERSON' && enabled?.PERSON !== false) {
+        if (!/^\d+$/.test(cell)) pushExtra(cell, 'PERSON');
+      } else if (kind === 'DOB' && enabled?.DOB !== false) {
+        if (/\d/.test(cell)) pushExtra(cell, 'DOB');
+      } else if (kind === 'ID' && enabled?.ID !== false) {
+        if (cell.length >= 4 && /\d/.test(cell)) pushExtra(cell, 'ID');
+      } else if (kind === 'ADDRESS' && enabled?.ADDRESS !== false) {
+        if (cell.length >= 5) pushExtra(cell, 'ADDRESS');
+      } else if (kind === 'FINANCIAL') {
+        if (isStrict && enabled?.CUSTOM !== false && /\d/.test(cell)) {
+          pushExtra(cell, 'CUSTOM');
+        } else if (!isStrict && /^[\d.,\s]+(?:\s*(?:vnđ|vnd|đ|usd|eur|\$|%))?$/i.test(cell)) {
+          const key = cell.toLowerCase();
+          if (!seenExempt.has(key)) {
+            seenExempt.add(key);
+            exemptValues.push(cell);
+          }
+        }
+      } else if (kind === 'ANALYTICAL_DATE') {
+        if (!isStrict && /^\d{1,4}[\/\-.]\d{1,2}[\/\-.]\d{1,4}$/.test(cell)) {
+          const key = cell.toLowerCase();
+          if (!seenExempt.has(key)) {
+            seenExempt.add(key);
+            exemptValues.push(cell);
+          }
+        }
+      }
+    }
+  }
+
+  return { columnKinds, extraTerms, exemptValues };
+}
 
 export function parseCsvRows(rawCsv: string): { rows: string[][]; delimiter: ',' | ';' } {
   if (!rawCsv) return { rows: [], delimiter: ',' };
@@ -174,10 +329,20 @@ export function redactCsvTextPreservingStructure(
   rows: string[][];
   delimiter: ',' | ';';
 } {
-  const analysis = analyzeWithContextGuard(rawCsv, options);
   const { rows, delimiter } = parseCsvRows(rawCsv);
-  const redactedRows = rows.map((row) =>
-    row.map((cell) => replaceWithVault(cell, analysis.activeVault))
+  const schema = buildTabularSchemaRules(rows, options);
+  const mergedOptions: ContextGuardOptions = {
+    ...options,
+    extraSensitiveTerms: [...(options.extraSensitiveTerms ?? []), ...schema.extraTerms],
+    forceKeepOriginals: [...(options.forceKeepOriginals ?? []), ...schema.exemptValues],
+  };
+  const analysis = analyzeWithContextGuard(rawCsv, mergedOptions);
+  const maskStyle: MaskStyle = options.maskStyle ?? 'token';
+  const redactedRows = rows.map((row, rowIdx) =>
+    row.map((cell) => {
+      if (rowIdx === 0) return cell; // preserve table column headers intact
+      return formatTextWithMaskStyle(replaceWithVault(cell, analysis.activeVault), maskStyle);
+    })
   );
   const redactedText = redactedRows
     .map((row) => row.map((cell) => serializeCsvCell(cell, delimiter)).join(delimiter))
@@ -249,7 +414,11 @@ function ensurePreserveSpaceTag(openTag: string, value: string): string {
   return openTag.replace(/^<w:t/, '<w:t xml:space="preserve"');
 }
 
-function applyVaultToDocxXml(xml: string, vault: VaultEntry[]): string {
+function applyVaultToDocxXml(
+  xml: string,
+  vault: VaultEntry[],
+  maskStyle: MaskStyle = 'token'
+): string {
   if (!xml || vault.length === 0) return xml;
   const pRegex = /<w:p\b[^>]*>[\s\S]*?<\/w:p>/g;
 
@@ -285,7 +454,11 @@ function applyVaultToDocxXml(xml: string, vault: VaultEntry[]): string {
         const end = start + match[0].length;
         if (occupied.some((o) => start < o.end && end > o.start)) continue;
         occupied.push({ start, end });
-        edits.push({ start, end, replacement: entry.token });
+        edits.push({
+          start,
+          end,
+          replacement: maskStyle === 'blackout' ? '██████' : entry.token,
+        });
       }
     }
 
@@ -412,12 +585,13 @@ export async function redactDocxBuffer(
   const fullDocText = allTexts.join('\n\n');
   const analysis = analyzeWithContextGuard(fullDocText, options);
   const visualHighlightTokens = options.visualHighlightTokens ?? true;
+  const maskStyle: MaskStyle = options.maskStyle ?? 'token';
 
   let xmlFilesTouched = 0;
   for (const [path, content] of xmlContents.entries()) {
-    let updated = applyVaultToDocxXml(content, analysis.activeVault);
+    let updated = applyVaultToDocxXml(content, analysis.activeVault, maskStyle);
     if (updated !== content) {
-      if (visualHighlightTokens) {
+      if (visualHighlightTokens && maskStyle !== 'blackout') {
         updated = highlightTokensInDocxRunXml(updated);
       }
       zip.file(path, updated);

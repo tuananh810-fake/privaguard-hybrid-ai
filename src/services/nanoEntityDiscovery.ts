@@ -46,8 +46,9 @@ export function hasLikelySemanticEntities(text: string): boolean {
 
 /**
  * Smart Delta Pre-Filter for long documents (> 1,600 chars):
- * Keeps only verbatim lines likely to contain PERSON/ORG/ADDRESS entities, cutting
- * Nano input tokens by 50-75% while preserving exact substring fidelity for filterNanoEntities.
+ * Keeps verbatim lines likely to contain PERSON/ORG/ADDRESS entities using a Head + Tail
+ * strategy (~60% head, ~40% tail) so legal signature blocks and Party B details at the end
+ * of multi-page contracts are never truncated out.
  */
 export function extractCandidateTextForNano(
   rawText: string,
@@ -55,20 +56,47 @@ export function extractCandidateTextForNano(
 ): string {
   if (rawText.length <= NANO_CHUNK_SIZE) return rawText;
   const lines = rawText.split(/\r?\n/);
-  const picked: string[] = [];
-  let len = 0;
+  const candidates: string[] = [];
 
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    if (!hasLikelySemanticEntities(trimmed)) continue;
-    if (len + trimmed.length + 1 > maxChars) break;
-    picked.push(trimmed);
-    len += trimmed.length + 1;
+    if (hasLikelySemanticEntities(trimmed)) {
+      candidates.push(trimmed);
+    }
   }
 
-  // Fallback to raw prefix if heuristic filtered everything out
-  return picked.length > 0 ? picked.join('\n') : rawText.slice(0, maxChars);
+  if (candidates.length === 0) {
+    if (rawText.length <= maxChars) return rawText;
+    const headLen = Math.floor(maxChars * 0.6);
+    const tailLen = maxChars - headLen - 1;
+    return `${rawText.slice(0, headLen)}\n${rawText.slice(rawText.length - tailLen)}`;
+  }
+
+  const joinedAll = candidates.join('\n');
+  if (joinedAll.length <= maxChars) return joinedAll;
+
+  const headBudget = Math.floor(maxChars * 0.6);
+  const tailBudget = maxChars - headBudget;
+  const headPicked: string[] = [];
+  let headLen = 0;
+  let headIdx = 0;
+  while (headIdx < candidates.length && headLen + candidates[headIdx].length + 1 <= headBudget) {
+    headPicked.push(candidates[headIdx]);
+    headLen += candidates[headIdx].length + 1;
+    headIdx += 1;
+  }
+
+  const tailPicked: string[] = [];
+  let tailLen = 0;
+  for (let i = candidates.length - 1; i >= headIdx; i--) {
+    const line = candidates[i];
+    if (tailLen + line.length + 1 > tailBudget) break;
+    tailPicked.unshift(line);
+    tailLen += line.length + 1;
+  }
+
+  return [...headPicked, ...tailPicked].join('\n');
 }
 
 export interface NanoChunkSlice {

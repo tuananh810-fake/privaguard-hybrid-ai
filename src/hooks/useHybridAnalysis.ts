@@ -13,17 +13,17 @@ import {
 } from '../services/piiVault';
 import { analyzeWithContextGuard, contextAnalysisToRedaction } from '../services/sensitivityEngine';
 import {
-  AnalysisTask,
-  AttachedImage,
   buildTaskPrompt,
   FAST_CLOUD_MODEL,
+  type AnalysisTask,
+  type PartialStructuredAudit,
+} from '../services/hybridHelpers';
+import type {
+  AttachedImage,
   FollowUpMessage,
-  generateFollowUpStream,
-  generateHybridStream,
   HybridResponse,
   ModeKey,
   NanoAvailability,
-  PartialStructuredAudit,
 } from '../services/hybridAI';
 import type { NanoDiscoveredEntity } from '../services/nanoEntityDiscovery';
 import type { SavedAnalysis } from '../services/historyStore';
@@ -279,6 +279,9 @@ export function useHybridAnalysis({
       const prompt = buildTaskPrompt(finalRedaction.redactedText, task, Boolean(attachedImage));
       const useStructuredAudit = task === 'risk_audit' && !isOnDeviceMode;
 
+      const { generateHybridStream } = await import('../services/hybridAI');
+      if (controller.signal.aborted) return;
+
       const aiRes = await generateHybridStream(
         prompt,
         effectiveInferenceMode,
@@ -420,6 +423,9 @@ export function useHybridAnalysis({
         const redactedQ = followUpRedaction.redactedText;
 
         setFollowUps((prev) => [...prev, { id: `u-${Date.now()}`, role: 'user', text: redactedQ }]);
+
+        const { generateFollowUpStream } = await import('../services/hybridAI');
+        if (controller.signal.aborted) return;
 
         const aiRes = await generateFollowUpStream(
           runMetrics?.sentPayloadText ?? redaction.redactedText,

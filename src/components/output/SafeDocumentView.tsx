@@ -1,6 +1,7 @@
 import React, { lazy, memo, Suspense } from 'react';
 import { AlertTriangle, ArrowRight, Download, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
 import { rehydrateLocally, type RedactionResult, type VaultEntry } from '../../services/piiVault';
+import { formatTextWithMaskStyle, type MaskStyle } from '../../services/sensitivityEngine';
 import type { AttachedImage } from '../../services/hybridAI';
 import type { ManualPdfBox } from '../../services/fileRedactor';
 import type { DocumentSession } from '../../services/documentSession';
@@ -18,6 +19,8 @@ export interface SafeDocumentViewProps {
   imageMaskCount: number;
   onOpenImageRedactor: () => void;
   redaction: RedactionResult;
+  maskStyle: MaskStyle;
+  quasiRiskWarning?: string | null;
   ignoredValues: string[];
   manualPdfBoxes: ManualPdfBox[];
   onWhitelistValue: (val: string) => void;
@@ -43,6 +46,8 @@ export const SafeDocumentView: React.FC<SafeDocumentViewProps> = memo(
     imageMaskCount,
     onOpenImageRedactor,
     redaction,
+    maskStyle,
+    quasiRiskWarning,
     ignoredValues,
     manualPdfBoxes,
     onWhitelistValue,
@@ -69,13 +74,13 @@ export const SafeDocumentView: React.FC<SafeDocumentViewProps> = memo(
 
     return (
       <div role="tabpanel" className="flex min-h-0 flex-1 flex-col">
-        {documentSession?.warning && (
+        {(documentSession?.warning || quasiRiskWarning) && (
           <div
             role="status"
             className="mb-2.5 flex shrink-0 items-start gap-2 rounded-lg border border-[var(--n-warn-border)] bg-[var(--n-warn-soft)] px-3 py-2 text-[12px] leading-relaxed text-[var(--n-warn)]"
           >
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{documentSession.warning}</span>
+            <span>{documentSession?.warning || quasiRiskWarning}</span>
           </div>
         )}
 
@@ -110,7 +115,7 @@ export const SafeDocumentView: React.FC<SafeDocumentViewProps> = memo(
               text={
                 effectiveRehydrate
                   ? rehydrateLocally(redaction.redactedText, vault)
-                  : redaction.redactedText
+                  : formatTextWithMaskStyle(redaction.redactedText, maskStyle)
               }
               vaultLookup={vaultLookup}
             />

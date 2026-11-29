@@ -16,6 +16,55 @@ import {
 
 export type SensitivityDecision = 'MASK_REQUIRED' | 'MASK_SUGGESTED' | 'KEEP_SAFE_CONTEXT';
 
+export type RedactionProfile = 'standard' | 'strict' | 'dev_logs';
+
+export type MaskStyle = 'token' | 'blackout';
+
+export const PROFILE_CATEGORY_PRESETS: Record<RedactionProfile, CategoryFilter> = {
+  standard: {
+    SECRET: true,
+    CARD: true,
+    ID: true,
+    DOB: true,
+    EMAIL: true,
+    PHONE: true,
+    IP: true,
+    PERSON: true,
+    ORG: true,
+    ADDRESS: true,
+    LOCATION: true,
+    CUSTOM: true,
+  },
+  strict: {
+    SECRET: true,
+    CARD: true,
+    ID: true,
+    DOB: true,
+    EMAIL: true,
+    PHONE: true,
+    IP: true,
+    PERSON: true,
+    ORG: true,
+    ADDRESS: true,
+    LOCATION: true,
+    CUSTOM: true,
+  },
+  dev_logs: {
+    SECRET: true,
+    CARD: true,
+    ID: true,
+    DOB: false,
+    EMAIL: true,
+    PHONE: true,
+    IP: true,
+    PERSON: false,
+    ORG: false,
+    ADDRESS: false,
+    LOCATION: false,
+    CUSTOM: true,
+  },
+};
+
 export type DocumentContextKind =
   | 'SENSITIVE_REAL'
   | 'EDUCATIONAL_SYNTHETIC'
@@ -33,6 +82,8 @@ export interface ContextGuardOptions {
   extraSensitiveTerms?: SensitiveTermInput[];
   enabledCategories?: CategoryFilter;
   smartContextGuard?: boolean;
+  redactionProfile?: RedactionProfile;
+  maskStyle?: MaskStyle;
   existingVault?: VaultEntry[];
   /** Explicit originals forced to mask or keep safe by user override */
   forceMaskOriginals?: string[];
@@ -53,6 +104,7 @@ export interface ContextGuardAnalysis {
   leaksFound: number;
   sourceCounts: SourceCounts;
   summaryLabel: string;
+  quasiRiskWarning?: string | null;
   analysisTimeMs: number;
 }
 
@@ -173,12 +225,116 @@ export function scoreContextText(text: string): ContextScores {
   return { benignScore, sensitiveScore, topBenignLabel, topSensitiveLabel };
 }
 
-function getSurroundingWindow(rawText: string, needle: string, radius = 95): string {
-  const idx = rawText.indexOf(needle);
-  if (idx === -1) return rawText.slice(0, Math.min(rawText.length, radius * 2));
-  const start = Math.max(0, idx - radius);
-  const end = Math.min(rawText.length, idx + needle.length + radius);
-  return rawText.slice(start, end);
+function getAllSurroundingWindows(
+  rawText: string,
+  needle: string,
+  radius = 95,
+  maxOccurrences = 12
+): string[] {
+  if (!needle) return [rawText.slice(0, Math.min(rawText.length, radius * 2))];
+  const windows: string[] = [];
+  let pos = 0;
+  while (pos < rawText.length && windows.length < maxOccurrences) {
+    const idx = rawText.indexOf(needle, pos);
+    if (idx === -1) break;
+    const start = Math.max(0, idx - radius);
+    const end = Math.min(rawText.length, idx + needle.length + radius);
+    windows.push(rawText.slice(start, end));
+    pos = idx + Math.max(1, needle.length);
+  }
+  if (windows.length === 0) {
+    windows.push(rawText.slice(0, Math.min(rawText.length, radius * 2)));
+  }
+  return windows;
+}
+
+/**
+ * Fail-closed window scoring across ALL occurrences of an entity:
+ * takes the highest sensitive signal and lowest benign signal across occurrences so an entity
+ * appearing once in a benign "Example:" line and later in a real "Production breach" line stays masked.
+ */
+function scoreFailClosedWindows(windows: string[]): {
+  scores: ContextScores;
+  hasOperationalOccurrence: boolean;
+} {
+  let maxSensitive = 0;
+  let minBenign = Infinity;
+  let topBenignLabel: string | null = null;
+  let topSensitiveLabel: string | null = null;
+  let hasOperationalOccurrence = false;
+
+  for (const w of windows) {
+    const s = scoreContextText(w);
+    if (s.sensitiveScore >= maxSensitive) {
+      maxSensitive = s.sensitiveScore;
+      if (s.topSensitiveLabel) topSensitiveLabel = s.topSensitiveLabel;
+    }
+    if (s.benignScore < minBenign) {
+      minBenign = s.benignScore;
+      topBenignLabel = s.topBenignLabel;
+    }
+    if (s.sensitiveScore >= 1.5 && s.benignScore <= s.sensitiveScore * 1.25) {
+      hasOperationalOccurrence = true;
+    }
+  }
+
+  return {
+    scores: {
+      benignScore: Number.isFinite(minBenign) ? minBenign : 0,
+      sensitiveScore: maxSensitive,
+      topBenignLabel,
+      topSensitiveLabel,
+    },
+    hasOperationalOccurrence,
+  };
+}
+
+/**
+ * Detects indirect quasi-identifier combinations (k-anonymity risk) that remain unmasked
+ * in prose (e.g., rare executive title + birth year + medical diagnosis or private deal figure).
+ */
+export function assessQuasiIdentifierRisk(redactedText: string): string | null {
+  if (!redactedText || redactedText.length < 30) return null;
+  const signals: string[] = [];
+  if (
+    /\b(?:ceo|cto|cfo|ciso|chief\s+\w+\s+officer|managing\s+director|head\s+of\s+legal|sole\s+founder)\b|(?:giám\s+đốc|trưởng\s+phòng|phó\s+tổng|chủ\s+tịch|duy\s+nhất)/i.test(
+      redactedText
+    )
+  ) {
+    signals.push('rare role/title');
+  }
+  if (
+    /\b(?:born\s+in\s+(?:19[4-9]\d|20[01]\d)|aged?\s+[1-9]\d\b)\b|(?:sinh\s+năm\s+(?:19[4-9]\d|20[01]\d)|(?:[1-9]\d)\s*tuổi)/i.test(
+      redactedText
+    )
+  ) {
+    signals.push('birth year/age');
+  }
+  if (
+    /\b(?:diagnosed\s+with|carcinoma|cancer|diabetes|hiv|psychiatric|chemotherapy|surgery\s+at)\b|(?:chẩn\s+đoán|ung\s+thư|bệnh\s+án|điều\s+trị|phẫu\s+thuật|bệnh\s+viện)/i.test(
+      redactedText
+    )
+  ) {
+    signals.push('medical attribute');
+  }
+  if (
+    /\b(?:salary|compensation|bid\s+price|deal\s+value|valuation|margin)\s*[:=]?\s*[\$€£]?\d|(?:mức\s+lương|giá\s+chào\s+thầu|chiết\s+khấu\s+riêng|biên\s+lợi\s+nhuận)\s*[:=]?\s*\d/i.test(
+      redactedText
+    )
+  ) {
+    signals.push('commercial/salary figure');
+  }
+  if (
+    /\b(?:graduated\s+from|alumni\s+of|residing\s+in)\b|(?:tốt\s+nghiệp\s+(?:đh|đại\s+học)|cư\s+trú\s+tại)/i.test(
+      redactedText
+    )
+  ) {
+    signals.push('biographical cue');
+  }
+  if (signals.length >= 3) {
+    return `Indirect re-identification risk: combined ${signals.slice(0, 4).join(' + ')} may still identify a person or deal. Switch to Strict profile or hide key phrases in Rules.`;
+  }
+  return null;
 }
 
 function clamp01(n: number): number {
@@ -224,11 +380,15 @@ export function classifySingleEntity(
     };
   }
 
-  const windowText = getSurroundingWindow(rawText, entry.original, 95);
-  const winScores = scoreContextText(windowText);
+  const windows = getAllSurroundingWindows(rawText, entry.original, 95);
+  const windowText = windows.join('\n');
+  const { scores: winScores, hasOperationalOccurrence } = scoreFailClosedWindows(windows);
   const totalBenign = docScores.benignScore + winScores.benignScore * 1.3;
   const totalSensitive = docScores.sensitiveScore + winScores.sensitiveScore * 1.3;
-  const isEducationalContext = totalBenign >= 2.0 && totalBenign > totalSensitive * 1.25;
+  const isEducationalContext =
+    !hasOperationalOccurrence &&
+    totalBenign >= 2.0 &&
+    totalBenign > totalSensitive * 1.25;
   const benignLabel = winScores.topBenignLabel ?? docScores.topBenignLabel ?? 'educational/sample context';
 
   // --- SECRET ---
